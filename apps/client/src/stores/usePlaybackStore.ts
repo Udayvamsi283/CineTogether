@@ -23,6 +23,8 @@ interface PlaybackStoreState {
   localFullHash: string | null;
   localHashProgress: number;
   isHashingFullFile: boolean;
+  fileVerificationPaused: boolean;
+  nativePlaybackTest: boolean;
   localCurrentTime: number;
   localDuration: number;
   isLocallyPlaying: boolean;
@@ -54,7 +56,9 @@ interface PlaybackStoreState {
     fullHash?: string | null;
     progress?: number;
     isHashing?: boolean;
+    paused?: boolean;
   }) => void;
+  setNativePlaybackTest: (enabled: boolean) => void;
   setLocalTelemetry: (params: {
     currentTime?: number;
     duration?: number;
@@ -84,6 +88,8 @@ export const usePlaybackStore = create<PlaybackStoreState>((set, get) => ({
   localFullHash: null,
   localHashProgress: 0,
   isHashingFullFile: false,
+  fileVerificationPaused: false,
+  nativePlaybackTest: false,
   localCurrentTime: 0,
   localDuration: 0,
   isLocallyPlaying: false,
@@ -115,6 +121,7 @@ export const usePlaybackStore = create<PlaybackStoreState>((set, get) => ({
       localFullHash: null,
       localHashProgress: 0,
       isHashingFullFile: false,
+      fileVerificationPaused: false,
       localCurrentTime: 0,
       localDuration: metadata?.duration ?? 0,
       playbackError: null,
@@ -122,13 +129,16 @@ export const usePlaybackStore = create<PlaybackStoreState>((set, get) => ({
     });
   },
 
-  setLocalHashes: ({ quickHash, fullHash, progress, isHashing }) =>
+  setLocalHashes: ({ quickHash, fullHash, progress, isHashing, paused }) =>
     set((s) => ({
       localQuickHash: quickHash !== undefined ? quickHash : s.localQuickHash,
       localFullHash: fullHash !== undefined ? fullHash : s.localFullHash,
       localHashProgress: progress !== undefined ? progress : s.localHashProgress,
       isHashingFullFile: isHashing !== undefined ? isHashing : s.isHashingFullFile,
+      fileVerificationPaused: paused !== undefined ? paused : s.fileVerificationPaused,
     })),
+
+  setNativePlaybackTest: (nativePlaybackTest) => set({ nativePlaybackTest }),
 
   setLocalTelemetry: ({ currentTime, duration, isPlaying, isBuffering }) =>
     set((s) => ({
@@ -173,6 +183,7 @@ export const usePlaybackStore = create<PlaybackStoreState>((set, get) => ({
       localFullHash: null,
       localHashProgress: 0,
       isHashingFullFile: false,
+      fileVerificationPaused: false,
       localCurrentTime: 0,
       localDuration: 0,
       isLocallyPlaying: false,

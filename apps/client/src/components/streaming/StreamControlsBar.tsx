@@ -30,8 +30,11 @@ export const StreamControlsBar: React.FC<StreamControlsBarProps> = ({ videoRef }
   const preferredQuality = useUiStore((s) => s.preferredStreamQuality);
   const setPreferredQuality = useUiStore((s) => s.setPreferredStreamQuality);
   const screenShareAudioWarning = useMediaStore((s) => s.screenShareAudioWarning);
+  const streamStage = useMediaStore((s) => s.streamStage);
+  const mediaConnectionState = useMediaStore((s) => s.mediaConnectionState);
   const mediaStats = useDiagnosticsStore((s) => s.mediaStats);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [showVlcHelp, setShowVlcHelp] = useState(false);
 
   if (!snapshot) return null;
   if (snapshot.viewingMode !== 'local_stream' && snapshot.viewingMode !== 'screen_share') {
@@ -78,6 +81,29 @@ export const StreamControlsBar: React.FC<StreamControlsBarProps> = ({ videoRef }
       await roomController.applyMediaStreamQuality(next);
     }
   };
+
+  const stageLabel = (() => {
+    switch (streamStage) {
+      case 'waiting_source':
+        return 'Waiting for source video';
+      case 'capturing':
+        return 'Capturing movie';
+      case 'negotiating':
+        return 'Negotiating connection';
+      case 'connecting':
+        return 'Connecting';
+      case 'sending':
+        return 'Sending movie';
+      case 'receiving':
+        return 'Receiving movie';
+      case 'blocked':
+        return 'Playback blocked (click Enable)';
+      case 'failed':
+        return 'Connection failed (TURN relay recommended)';
+      default:
+        return activeStream ? 'Connecting' : 'Idle';
+    }
+  })();
 
   const achievedRes =
     mediaStats?.videoWidth && mediaStats?.videoHeight
@@ -198,21 +224,77 @@ export const StreamControlsBar: React.FC<StreamControlsBarProps> = ({ videoRef }
         </div>
       </div>
 
-      {/* Achieved quality readout */}
+      {/* Achieved quality & stage readout */}
       {activeStream && (
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/8 bg-[#0b0b12] px-3 py-2 text-[11px] text-zinc-300">
           <div className="flex items-center gap-2">
-            <span className="inline-flex h-2 w-2 rounded-full bg-rose-500" />
-            <span className="font-medium text-zinc-100">{activeStream.title}</span>
+            <span
+              className={`inline-flex h-2 w-2 rounded-full ${
+                streamStage === 'sending' || streamStage === 'receiving'
+                  ? 'bg-emerald-400'
+                  : streamStage === 'failed'
+                    ? 'bg-rose-500'
+                    : 'bg-amber-400'
+              }`}
+            />
+            <span className="font-medium text-zinc-100">{stageLabel}</span>
             <span className="text-zinc-500">·</span>
-            <span>Requested: {STREAMING_QUALITY_PRESETS[activeStream.quality].label}</span>
+            <span className="max-w-[160px] truncate text-zinc-300">{activeStream.title}</span>
+            <span className="text-zinc-500">·</span>
+            <span>Target: {STREAMING_QUALITY_PRESETS[activeStream.quality].label}</span>
           </div>
           <div className="flex flex-wrap items-center gap-3 text-zinc-400">
             <span>Actual: {achievedRes ?? 'Measuring...'}</span>
             <span>FPS: {achievedFps ?? 'N/A'}</span>
             <span>Bitrate: {achievedBitrate ?? 'N/A'}</span>
+            <span>
+              Decoded/Sent:{' '}
+              {isSharer
+                ? (mediaStats?.framesSent ?? 'N/A')
+                : (mediaStats?.framesDecoded ?? 'N/A')}
+            </span>
             <span>Audio: {activeStream.hasAudio ? 'Active' : 'No audio track'}</span>
           </div>
+        </div>
+      )}
+
+      {mediaConnectionState === 'failed' && (
+        <div
+          role="alert"
+          className="mt-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200"
+        >
+          WebRTC media connection failed. Over strict NATs or tunnels (such as Cloudflare Quick
+          Tunnel), configure a TURN relay server (`TURN_URLS` + `TURN_SHARED_SECRET`) on the
+          backend.
+        </div>
+      )}
+
+      {snapshot.viewingMode === 'screen_share' && (
+        <div className="mt-2.5 rounded-xl border border-white/8 bg-[#0b0b12] px-3 py-2 text-[11px] text-zinc-400">
+          <button
+            type="button"
+            onClick={() => setShowVlcHelp(!showVlcHelp)}
+            className="font-medium text-violet-300 hover:underline"
+          >
+            {showVlcHelp
+              ? 'Hide VLC & Windows sharing tips'
+              : 'Window missing (e.g. VLC)? View browser capture tips'}
+          </button>
+          {showVlcHelp && (
+            <ul className="mt-2 list-disc space-y-1 pl-4 text-[11px] text-zinc-300">
+              <li>Keep VLC open and unminimized, and exit VLC fullscreen mode.</li>
+              <li>In the browser picker, switch to the <strong>Window</strong> category.</li>
+              <li>
+                If VLC still does not appear (a Windows/Chromium hardware-overlay limitation), try{' '}
+                <strong>Microsoft Edge</strong> or share <strong>Entire Screen</strong>.
+              </li>
+              <li>
+                Window-level audio capture is often unavailable on Windows; opening a compatible
+                local video in a <strong>browser tab</strong> is the most reliable way to share both
+                video and audio.
+              </li>
+            </ul>
+          )}
         </div>
       )}
 

@@ -4,6 +4,29 @@ import { bytesToHex } from '@noble/hashes/utils.js';
 import type { HashWorkerResponse } from '../../workers/fileHash.worker';
 
 /**
+ * In-session cache of computed hashes keyed by file identity (name + size + lastModified),
+ * avoiding repeated full-file hashing if the user re-selects the same local movie.
+ */
+const sessionHashCache = new Map<string, { quickHash: string; fullHash?: string }>();
+
+export function buildFileCacheKey(file: Pick<File, 'name' | 'size' | 'lastModified'>): string {
+  return `${file.name}:${file.size}:${file.lastModified}`;
+}
+
+export function getCachedFileHashes(
+  file: Pick<File, 'name' | 'size' | 'lastModified'>,
+): { quickHash: string; fullHash?: string } | undefined {
+  return sessionHashCache.get(buildFileCacheKey(file));
+}
+
+export function setCachedFileHashes(
+  file: Pick<File, 'name' | 'size' | 'lastModified'>,
+  hashes: { quickHash: string; fullHash?: string },
+): void {
+  sessionHashCache.set(buildFileCacheKey(file), hashes);
+}
+
+/**
  * Stage 1: Fast deterministic fingerprint over file size + sampled slices from
  * beginning, middle, and end of the file. Does NOT prove full-file identity,
  * and never loads the entire movie into memory.
@@ -39,6 +62,9 @@ export async function computeQuickFileFingerprint(
 }
 
 export interface FullHashController {
+  pause: () => void;
+  resume: () => void;
+  isPaused: () => boolean;
   cancel: () => void;
   promise: Promise<string | null>;
 }
@@ -46,10 +72,12 @@ export interface FullHashController {
 /**
  * Stage 2: Runs incremental SHA-256 hashing inside a dedicated Web Worker,
  * reading bounded 4 MiB chunks from the File without allocating a giant ArrayBuffer.
+ * Supports pausing during active movie playback while preserving incremental hash state.
  */
 export function startFullFileHashWorker(
   file: File,
   onProgress: (progress: number) => void,
+  onStateChange?: (paused: boolean) => void,
 ): FullHashController {
   const jobId = `hash-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const worker = new Worker(
@@ -58,6 +86,7 @@ export function startFullFileHashWorker(
   );
 
   let settled = false;
+  let paused = false;
 
   const cleanup = () => {
     worker.terminate();
@@ -70,6 +99,12 @@ export function startFullFileHashWorker(
 
       if (data.type === 'progress') {
         onProgress(data.progress);
+      } else if (data.type === 'paused') {
+        paused = true;
+        onStateChange?.(true);
+      } else if (data.type === 'resumed') {
+        paused = false;
+        onStateChange?.(false);
       } else if (data.type === 'complete') {
         settled = true;
         cleanup();
@@ -101,6 +136,21 @@ export function startFullFileHashWorker(
   });
 
   return {
+    pause: () => {
+      if (!settled && !paused) {
+        paused = true;
+        worker.postMessage({ type: 'pause', jobId });
+        onStateChange?.(true);
+      }
+    },
+    resume: () => {
+      if (!settled && paused) {
+        paused = false;
+        worker.postMessage({ type: 'resume', jobId });
+        onStateChange?.(false);
+      }
+    },
+    isPaused: () => paused,
     cancel: () => {
       if (!settled) {
         settled = true;

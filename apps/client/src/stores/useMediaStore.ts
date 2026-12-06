@@ -1,6 +1,17 @@
 import { create } from 'zustand';
 import type { MediaDeviceOption } from '@/lib/webrtc/LocalMediaService';
 
+export type MediaStreamStage =
+  | 'idle'
+  | 'waiting_source'
+  | 'capturing'
+  | 'negotiating'
+  | 'connecting'
+  | 'sending'
+  | 'receiving'
+  | 'blocked'
+  | 'failed';
+
 interface MediaStoreState {
   cameraEnabled: boolean;
   micEnabled: boolean;
@@ -13,6 +24,7 @@ interface MediaStoreState {
   mediaError: string | null;
   commConnectionState: RTCPeerConnectionState | 'closed' | 'idle';
   mediaConnectionState: RTCPeerConnectionState | 'closed' | 'idle';
+  streamStage: MediaStreamStage;
   screenShareAudioWarning: string | null;
   echoWarning: boolean;
   isDuckingActive: boolean;
@@ -27,6 +39,7 @@ interface MediaStoreState {
   setMediaError: (err: string | null) => void;
   setCommConnectionState: (state: RTCPeerConnectionState | 'closed' | 'idle') => void;
   setMediaConnectionState: (state: RTCPeerConnectionState | 'closed' | 'idle') => void;
+  setStreamStage: (stage: MediaStreamStage) => void;
   setScreenShareAudioWarning: (msg: string | null) => void;
   setEchoWarning: (warn: boolean) => void;
   setIsDuckingActive: (active: boolean) => void;
@@ -45,6 +58,7 @@ export const useMediaStore = create<MediaStoreState>((set) => ({
   mediaError: null,
   commConnectionState: 'idle',
   mediaConnectionState: 'idle',
+  streamStage: 'idle',
   screenShareAudioWarning: null,
   echoWarning: false,
   isDuckingActive: false,
@@ -59,6 +73,7 @@ export const useMediaStore = create<MediaStoreState>((set) => ({
   setMediaError: (mediaError) => set({ mediaError }),
   setCommConnectionState: (commConnectionState) => set({ commConnectionState }),
   setMediaConnectionState: (mediaConnectionState) => set({ mediaConnectionState }),
+  setStreamStage: (streamStage) => set({ streamStage }),
   setScreenShareAudioWarning: (screenShareAudioWarning) => set({ screenShareAudioWarning }),
   setEchoWarning: (echoWarning) => set({ echoWarning }),
   setIsDuckingActive: (isDuckingActive) => set({ isDuckingActive }),
@@ -71,6 +86,7 @@ export const useMediaStore = create<MediaStoreState>((set) => ({
       mediaError: null,
       commConnectionState: 'idle',
       mediaConnectionState: 'idle',
+      streamStage: 'idle',
       screenShareAudioWarning: null,
       isDuckingActive: false,
     }),

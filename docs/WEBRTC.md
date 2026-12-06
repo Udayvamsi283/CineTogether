@@ -12,9 +12,16 @@ CineTogether separates real-time communication from optional movie/screen stream
 `PeerConnectionManager` implements the standard WebRTC **Perfect Negotiation** pattern:
 - Role assignment (`polite` vs `impolite`) is deterministic via `localParticipantId < remoteParticipantId`.
 - Glare (simultaneous offers) is resolved cleanly: the `polite` peer rolls back via `setRemoteDescription(offer)`, while the `impolite` peer ignores the colliding offer.
-- Every signaling message (`rtc:description`, `rtc:ice-candidate`, `rtc:restart`, `rtc:close`) carries `purpose` and `peerGeneration` so stale messages from closed or replaced connections are ignored.
+- Every signaling message (`rtc:description`, `rtc:ice-candidate`, `rtc:restart`, `rtc:close`) carries `purpose` and `peerGeneration`. For the on-demand `media` channel, both Host and Guest share the server-authoritative `activeStream.mediaGeneration` as `peerGeneration` so restarts and replacements never fail due to mismatched local counters.
 - ICE candidates arriving before `remoteDescription` is set are queued in `pendingCandidates` and flushed immediately once `setRemoteDescription` completes.
 - Server-side handlers verify room membership and overwrite `fromParticipantId` from the authenticated socket session.
+
+## Local File Streaming Capture Pipeline (Mode B)
+
+1. Host selects a local file -> `<video>` waits for `canplay` / `loadeddata` with `videoWidth > 0`.
+2. Host starts playback (`video.play()`) before calling `captureStream()`, awaiting `addtrack` if necessary so an active video track is guaranteed before signaling `media:stream-start`.
+3. A per-element Web Audio graph (`WeakMap<HTMLVideoElement, ...>`) splits audio into `MediaStreamAudioDestinationNode` (full gain to guest) and `GainNode` (host personal volume/mute), avoiding `InvalidStateError` when replacing movies.
+4. Receiver handles `ontrack` (even when `event.streams` is empty) and `addtrack` on the assembled `MediaStream` to bind/re-bind `srcObject` reliably.
 
 ## Audio Path Separation
 

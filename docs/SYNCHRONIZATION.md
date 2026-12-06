@@ -1,10 +1,10 @@
-# Synchronization Algorithm
+# Synchronization Algorithm (V1.1)
 
 ## Design Goals
 
-- Maintain tight playback alignment (target < 100–150 ms drift during stable foreground playback under favorable network conditions) without requiring synchronized OS wall clocks.
-- Avoid transmitting movie bytes or constantly seeking during normal playback.
-- Prevent feedback loops, oscillation, and stale commands after movie replacement or mode switches.
+- Prioritize uninterrupted, smooth local movie decoding over chasing sub-frame drift.
+- Maintain comfortable playback alignment (generally within 250–500 ms during stable foreground playback under favorable network conditions) without requiring synchronized OS wall clocks.
+- Avoid transmitting movie bytes, triggering buffering feedback loops, or re-executing commands on periodic snapshots.
 
 ## 1. Authoritative Server Playback State
 
@@ -22,9 +22,9 @@ interface PlaybackState {
 }
 ```
 
-- Every accepted command increments `revision`.
-- Every movie replacement or viewing mode transition increments `mediaGeneration`; stale commands referencing an older `mediaGeneration` are rejected.
-- Commands carry a client-generated `commandId` for idempotency.
+- Every accepted explicit command increments `revision`.
+- Periodic canonical snapshots (~2.5s) carry the same `revision`; clients use them only to evaluate drift on the 2000ms timer and **never** re-trigger `play()`, `pause()`, or `currentTime` assignment on duplicate revisions.
+- Scheduled actions (`playback:scheduled-action`) are consumed once by `actionId` and cleared immediately so subsequent snapshots or state updates never re-seek or restart playback.
 
 ## 2. NTP-Inspired Clock Synchronization
 
@@ -34,30 +34,26 @@ interface PlaybackState {
 - Computes round-trip time subtracting server processing delta:
   `rtt = (t4 - t1) - (t3 - t2)`.
 - Filters out high-RTT outliers (`rtt > max(minRtt * 2.5, medianRtt * 1.8, 30)`).
-- Weights the lowest-RTT samples by `1 / max(1, rtt)` to anchor monotonic `performance.now()` to estimated server Unix epoch milliseconds.
+- Weights the lowest-RTT samples by `1 / max(1, rtt)` and smooths mild recalibration deltas (`<= 400 ms` via exponential blend) to prevent sudden clock jumps mid-movie.
 
-## 3. Scheduled Playback Start
+## 3. Adaptive Drift Correction Defaults (V1.1)
 
-When the host clicks **Start Movie** (or seeks while playing):
-1. The server computes an adaptive lead window (`clamp(rtt * 1.5 + 240, 350, 1800)` ms).
-2. `updatedAt` is set to `executeAtServerMs = now + leadMs`.
-3. Both clients receive `playback:scheduled-action`, pre-seek to `targetPosition`, and schedule `video.play()` at `serverTimeToLocalPerfNow(executeAtServerMs)`.
-
-## 4. Adaptive Drift Correction
-
-Every ~750 ms (and immediately on `visibilitychange` when returning to foreground), the client evaluates `driftMs = (video.currentTime - expectedTimeSec) * 1000`:
-
-| Absolute Drift | Action | Details |
+| Setting | Default Value | Purpose |
 |---|---|---|
-| `<= 100 ms` (or `<= 45 ms` when exiting soft correction) | **None** | Restores `authoritativeRate` cleanly (hysteresis prevents oscillation). |
-| `100 ms – 500 ms` | **Soft Rate Correction** | Temporarily scales `playbackRate` within ±5% of `authoritativeRate` (speeds up if behind, slows down if ahead). |
-| `> 500 ms` | **Hard Seek** | Seeks directly to `expectedTimeSec`, guarded by a 2.2s seek cooldown (falls back to ±5% rate correction during cooldown). |
+| Drift deadband | `250 ms` | No correction applied during normal playback |
+| Soft correction range | `250–1500 ms` | Gentle rate nudge without interrupting decoding |
+| Maximum speed correction | `±3%` | Imperceptible pitch/tempo adjustment |
+| Hysteresis exit threshold | `140 ms` | Prevents oscillation around deadband boundary |
+| Drift evaluation interval | `2000 ms` | Low overhead; avoids aggressive micro-corrections |
+| Hard correction threshold | `1500 ms` | Only for large persistent desynchronization |
+| Hard correction persistence | `3 consecutive samples` | Ignores transient keyframe/scheduler jitter |
+| Automatic hard-seek cooldown | `10000 ms` | Prevents seek/buffer loops |
+| Post-seek stabilization period | `2500 ms` | Suspends drift & buffering reports after seeks/starts |
+| Pause Together on Buffering | `Disabled` by default | Opt-in; requires 2.5s sustained starvation without progress |
 
-## 5. Two-Stage File Verification
+Drift evaluation is automatically suspended while `video.seeking === true` or `video.readyState < 2`. Explicit user/remote seek commands remain immediately responsive and bypass automatic correction cooldowns.
 
-1. **Stage 1 (Quick Fingerprint)**: Computes SHA-256 over the 8-byte file size + 1 MiB slices from the start, middle, and end of the `File`. Completes in milliseconds regardless of file size and allows immediate playback readiness (`Quick Match`).
-2. **Stage 2 (Full Worker SHA-256)**: Streams 4 MiB chunks in a dedicated Web Worker using `@noble/hashes/sha2.js` (`sha256.create()`). Never allocates an `ArrayBuffer` for the entire movie, supports cancellation/restart, and upgrades matched files to `Fully Verified`.
+## 4. Two-Stage File Verification
 
-## 6. Pause Together on Buffering
-
-When enabled (default in Synced Local mode), `waiting`/`stalled` events debounced by 650 ms notify the server, which pauses the room at the projected position until all buffering participants recover, then triggers a scheduled coordinated resume.
+1. **Stage 1 (Quick Fingerprint)**: Hashes file size + 1 MiB slices from start, middle, and end (`Quick Match`). Completes in milliseconds.
+2. **Stage 2 (Full Worker SHA-256)**: Streams 4 MiB chunks in a Web Worker using `@noble/hashes/sha2.js`, **automatically paused during active movie playback** (preserving incremental hash state) and resumed when paused, plus cached in-session per file identity.

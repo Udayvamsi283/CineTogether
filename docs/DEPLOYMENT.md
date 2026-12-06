@@ -70,9 +70,17 @@ Direct P2P works over STUN for many home networks, but symmetric NATs, CGNAT, or
 
 ---
 
-## 5. Verifying Direct vs Relayed WebRTC
+## 5. Cloudflare Quick Tunnel vs. WebRTC TURN
+
+When testing via **Cloudflare Quick Tunnel** (`cloudflared tunnel --url http://localhost:3001`):
+- Cloudflare Tunnel provides HTTPS and WebSocket (`wss://`) transport for the web UI and Socket.IO signaling.
+- Cloudflare Quick Tunnel does **not** act as a WebRTC TURN relay for UDP/media streams.
+- **Mode A (Synced Local Playback)** works cleanly even if direct peer-to-peer media is blocked, because synchronization uses Socket.IO over HTTPS/WSS.
+- For webcam/microphone and **Modes B/C** across strict symmetric NATs or cellular networks, configure a TURN relay (`TURN_URLS` and `TURN_SHARED_SECRET`) on the server.
+
+## 6. Verifying Direct vs Relayed WebRTC
 
 1. Open the **Diagnostics** panel (`Activity` icon in top bar).
-2. Inspect **Webcam & Voice (WebRTC) -> Path**:
+2. Inspect **Webcam & Voice (WebRTC) -> Path** and **Movie / Screen Stream -> Path**:
    - `Direct (host / srflx / prflx)` indicates peer-to-peer connectivity.
    - `TURN Relayed` indicates traffic is flowing through your TURN server.

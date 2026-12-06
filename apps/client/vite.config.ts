@@ -7,26 +7,27 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
-      '@': path.resolve(import.meta.dirname, 'src'),
+      "@": path.resolve(import.meta.dirname, "src"),
     },
   },
   worker: {
-    format: 'es',
+    format: "es",
   },
   build: {
-    target: 'es2022',
-    outDir: 'dist',
+    target: "es2022",
+    outDir: "dist",
     sourcemap: true,
   },
   server: {
     port: 5173,
+    allowedHosts: ["within-restoration-hats-cheque.trycloudflare.com"],
     proxy: {
-      '/api': {
-        target: 'http://localhost:3001',
+      "/api": {
+        target: "http://localhost:3001",
         changeOrigin: true,
       },
-      '/socket.io': {
-        target: 'http://localhost:3001',
+      "/socket.io": {
+        target: "http://localhost:3001",
         ws: true,
         changeOrigin: true,
       },

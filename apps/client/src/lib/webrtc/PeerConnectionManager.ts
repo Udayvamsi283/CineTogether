@@ -13,20 +13,30 @@ export interface RtcChannelStats {
   connectionState: RTCPeerConnectionState | 'closed';
   iceConnectionState: RTCIceConnectionState | 'closed';
   iceGatheringState: RTCIceGatheringState | 'complete';
+  signalingState: RTCSignalingState | 'closed';
   candidateType: string | null;
   isRelayed: boolean | null;
   localCandidateProtocol: string | null;
+  localVideoTrackState: MediaStreamTrackState | 'none';
+  remoteVideoTrackState: MediaStreamTrackState | 'none';
   rttMs: number | null;
   sendBitrateKbps: number | null;
   receiveBitrateKbps: number | null;
   availableOutgoingBitrateKbps: number | null;
+  bytesSent: number | null;
+  bytesReceived: number | null;
   videoWidth: number | null;
   videoHeight: number | null;
   framesPerSecond: number | null;
+  framesEncoded: number | null;
+  framesSent: number | null;
+  framesReceived: number | null;
+  framesDecoded: number | null;
   framesDropped: number | null;
   packetLossPct: number | null;
   jitterMs: number | null;
   codecName: string | null;
+  qualityLimitationReason: string | null;
   updatedAt: number;
 }
 
@@ -79,12 +89,12 @@ export class PeerConnectionManager {
     this.iceServers = params.iceServers;
   }
 
-  ensureChannel(
+  async ensureChannel(
     purpose: WebRtcPurpose,
     remoteParticipantId: string,
     peerGeneration?: number,
     localStream?: MediaStream | null,
-  ): RTCPeerConnection {
+  ): Promise<RTCPeerConnection> {
     const existing = this.channels.get(purpose);
     if (
       existing &&
@@ -93,7 +103,7 @@ export class PeerConnectionManager {
       (peerGeneration === undefined || existing.peerGeneration === peerGeneration)
     ) {
       if (localStream) {
-        this.attachLocalStream(purpose, localStream);
+        await this.attachLocalStream(purpose, localStream);
       }
       return existing.pc;
     }
@@ -179,7 +189,8 @@ export class PeerConnectionManager {
             channel.remoteStream.addTrack(t);
           }
         }
-      } else if (!channel.remoteStream.getTrackById(track.id)) {
+      }
+      if (!channel.remoteStream.getTrackById(track.id)) {
         channel.remoteStream.addTrack(track);
       }
 
@@ -208,21 +219,23 @@ export class PeerConnectionManager {
     this.channels.set(purpose, channel);
 
     if (localStream) {
-      this.attachLocalStream(purpose, localStream);
+      await this.attachLocalStream(purpose, localStream);
     }
 
     return pc;
   }
 
-  attachLocalStream(purpose: WebRtcPurpose, stream: MediaStream): void {
+  async attachLocalStream(purpose: WebRtcPurpose, stream: MediaStream): Promise<void> {
     const channel = this.channels.get(purpose);
     if (!channel) return;
 
     const audioTrack = stream.getAudioTracks()[0] ?? null;
     const videoTrack = stream.getVideoTracks()[0] ?? null;
 
-    void this.setTrackForKind(channel, 'audio', audioTrack, stream);
-    void this.setTrackForKind(channel, 'video', videoTrack, stream);
+    await Promise.all([
+      this.setTrackForKind(channel, 'audio', audioTrack, stream),
+      this.setTrackForKind(channel, 'video', videoTrack, stream),
+    ]);
   }
 
   async setTrack(
@@ -301,7 +314,7 @@ export class PeerConnectionManager {
         // Stale or unexpected answer without active channel
         return;
       }
-      this.ensureChannel(
+      await this.ensureChannel(
         payload.purpose,
         payload.fromParticipantId,
         payload.peerGeneration,
@@ -502,10 +515,15 @@ export class PeerConnectionManager {
     let videoWidth: number | null = null;
     let videoHeight: number | null = null;
     let framesPerSecond: number | null = null;
+    let framesEncoded: number | null = null;
+    let framesSent: number | null = null;
+    let framesReceived: number | null = null;
+    let framesDecoded: number | null = null;
     let framesDropped: number | null = null;
     let jitterMs: number | null = null;
     let packetLossPct: number | null = null;
     let codecName: string | null = null;
+    let qualityLimitationReason: string | null = null;
 
     const codecs = new Map<string, string>();
     const localCandidates = new Map<string, { candidateType?: string; protocol?: string }>();
@@ -558,6 +576,11 @@ export class PeerConnectionManager {
           if (typeof stat.framesPerSecond === 'number') {
             framesPerSecond = Math.round(stat.framesPerSecond);
           }
+          if (typeof stat.framesEncoded === 'number') framesEncoded = stat.framesEncoded;
+          if (typeof stat.framesSent === 'number') framesSent = stat.framesSent;
+          if (typeof stat.qualityLimitationReason === 'string') {
+            qualityLimitationReason = stat.qualityLimitationReason;
+          }
           if (stat.codecId && codecs.has(stat.codecId)) {
             codecName = codecs.get(stat.codecId) ?? null;
           }
@@ -572,6 +595,8 @@ export class PeerConnectionManager {
           if (typeof stat.framesPerSecond === 'number' && !framesPerSecond) {
             framesPerSecond = Math.round(stat.framesPerSecond);
           }
+          if (typeof stat.framesReceived === 'number') framesReceived = stat.framesReceived;
+          if (typeof stat.framesDecoded === 'number') framesDecoded = stat.framesDecoded;
           if (typeof stat.framesDropped === 'number') framesDropped = stat.framesDropped;
           if (typeof stat.jitter === 'number') {
             jitterMs = Number((stat.jitter * 1000).toFixed(1));
@@ -613,25 +638,38 @@ export class PeerConnectionManager {
       bytesReceived: totalBytesReceived,
     };
 
+    const localVideoTrack = channel.sendersByKind.get('video')?.track ?? null;
+    const remoteVideoTrack = channel.remoteStream.getVideoTracks()[0] ?? null;
+
     return {
       purpose,
       connectionState: channel.pc.connectionState,
       iceConnectionState: channel.pc.iceConnectionState,
       iceGatheringState: channel.pc.iceGatheringState,
+      signalingState: channel.pc.signalingState,
       candidateType,
       isRelayed,
       localCandidateProtocol,
+      localVideoTrackState: localVideoTrack ? localVideoTrack.readyState : 'none',
+      remoteVideoTrackState: remoteVideoTrack ? remoteVideoTrack.readyState : 'none',
       rttMs,
       sendBitrateKbps,
       receiveBitrateKbps,
       availableOutgoingBitrateKbps,
+      bytesSent: totalBytesSent,
+      bytesReceived: totalBytesReceived,
       videoWidth,
       videoHeight,
       framesPerSecond,
+      framesEncoded,
+      framesSent,
+      framesReceived,
+      framesDecoded,
       framesDropped,
       packetLossPct,
       jitterMs,
       codecName,
+      qualityLimitationReason,
       updatedAt: Date.now(),
     };
   }

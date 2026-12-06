@@ -101,6 +101,8 @@ export const RoomPage: React.FC = () => {
 
       const snap = useRoomStore.getState().snapshot;
       const pid = useRoomStore.getState().participantId;
+      const isNativeTest = usePlaybackStore.getState().nativePlaybackTest;
+      if (isNativeTest) return;
       const isHostNow = snap?.hostParticipantId === pid;
       const canControl =
         snap?.viewingMode === 'synchronized_local'
@@ -485,19 +487,15 @@ export const RoomPage: React.FC = () => {
             type="button"
             disabled={!caps.getDisplayMedia || (!isHost && snapshot.viewingMode !== 'screen_share')}
             onClick={() => {
-              if (snapshot.viewingMode !== 'screen_share' && isHost) {
-                void handleModeChange('screen_share');
-              } else {
-                void roomController
-                  .startScreenShare(useUiStore.getState().preferredStreamQuality)
-                  .catch((err) => {
-                    if (!(err instanceof DOMException && err.name === 'NotAllowedError')) {
-                      setToolbarError(
-                        err instanceof Error ? err.message : 'Screen sharing failed.',
-                      );
-                    }
-                  });
-              }
+              void roomController
+                .startScreenShare(useUiStore.getState().preferredStreamQuality)
+                .catch((err) => {
+                  if (!(err instanceof DOMException && err.name === 'NotAllowedError')) {
+                    setToolbarError(
+                      err instanceof Error ? err.message : 'Screen sharing failed.',
+                    );
+                  }
+                });
             }}
             title="Screen sharing"
             className={`inline-flex h-10 items-center gap-1.5 rounded-xl px-3 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${

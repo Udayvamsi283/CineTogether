@@ -92,8 +92,20 @@ export class ClockSyncEngine {
 
     const serverAtPerfZero = weightedSum / weightTotal;
     const nowPerf = performance.now();
+
+    // Smooth recalibration once synchronized to prevent sudden timeline discontinuities,
+    // unless the offset shifted substantially (> 400ms, e.g. after sleep/reconnect).
+    let nextServerAtPerfZero = serverAtPerfZero;
+    if (this.referencePerfMs !== null && this.referenceServerMs !== null && this.samples.length >= 4) {
+      const currentServerAtPerfZero = this.referenceServerMs - this.referencePerfMs;
+      const delta = serverAtPerfZero - currentServerAtPerfZero;
+      if (Math.abs(delta) <= 400) {
+        nextServerAtPerfZero = currentServerAtPerfZero + delta * 0.35;
+      }
+    }
+
     this.referencePerfMs = nowPerf;
-    this.referenceServerMs = serverAtPerfZero + nowPerf;
+    this.referenceServerMs = nextServerAtPerfZero + nowPerf;
     this.bestRttMs = minRtt;
     this.bestOffsetMs = this.referenceServerMs - Date.now();
 

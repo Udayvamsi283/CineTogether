@@ -80,7 +80,7 @@ const DEFAULT_PREFS = {
     remote: defaultBubblePositionForSlot(1),
   },
   defaultBubbleSize: BUBBLE_CONSTRAINTS.DEFAULT_SIZE,
-  preferredStreamQuality: '1080p' as StreamingQualityPreset,
+  preferredStreamQuality: '720p' as StreamingQualityPreset,
   customStreamBitrateMbps: null as number | null,
   objectFit: 'contain' as const,
   theatreMode: false,

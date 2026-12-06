@@ -71,10 +71,12 @@ export const LocalFilePanel: React.FC<{
   const localMetadata = usePlaybackStore((s) => s.localMetadata);
   const localHashProgress = usePlaybackStore((s) => s.localHashProgress);
   const isHashingFullFile = usePlaybackStore((s) => s.isHashingFullFile);
+  const fileVerificationPaused = usePlaybackStore((s) => s.fileVerificationPaused);
   const localFullHash = usePlaybackStore((s) => s.localFullHash);
   const localQuickHash = usePlaybackStore((s) => s.localQuickHash);
   const localObjectUrl = usePlaybackStore((s) => s.localObjectUrl);
   const playbackError = usePlaybackStore((s) => s.playbackError);
+  const nativePlaybackTest = usePlaybackStore((s) => s.nativePlaybackTest);
 
   if (!snapshot || snapshot.viewingMode !== 'synchronized_local') return null;
 
@@ -206,14 +208,25 @@ export const LocalFilePanel: React.FC<{
             </div>
 
             {isHashingFullFile ? (
-              <button
-                type="button"
-                onClick={() => roomController.cancelFileHashing()}
-                className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2 py-1 text-[11px] text-zinc-300 hover:bg-white/8"
-              >
-                <XCircle className="h-3 w-3" aria-hidden="true" />
-                Cancel ({Math.round(localHashProgress * 100)}%)
-              </button>
+              <div className="flex items-center gap-1.5">
+                {fileVerificationPaused && (
+                  <button
+                    type="button"
+                    onClick={() => roomController.resumeFileHashingIfPaused()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2 py-1 text-[11px] text-sky-300 hover:bg-white/8"
+                  >
+                    Resume ({Math.round(localHashProgress * 100)}%)
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => roomController.cancelFileHashing()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2 py-1 text-[11px] text-zinc-300 hover:bg-white/8"
+                >
+                  <XCircle className="h-3 w-3" aria-hidden="true" />
+                  Cancel ({Math.round(localHashProgress * 100)}%)
+                </button>
+              </div>
             ) : (
               localQuickHash &&
               !localFullHash && (
@@ -233,8 +246,12 @@ export const LocalFilePanel: React.FC<{
             <div className="mt-2">
               <div className="flex items-center justify-between text-[11px] text-zinc-400">
                 <span className="inline-flex items-center gap-1.5">
-                  <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                  Background full-file SHA-256 verification...
+                  {!fileVerificationPaused && (
+                    <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                  )}
+                  {fileVerificationPaused
+                    ? 'Full-file SHA-256 paused while movie plays (resumes on pause)'
+                    : 'Background full-file SHA-256 verification...'}
                 </span>
                 <span>{Math.round(localHashProgress * 100)}%</span>
               </div>
@@ -291,13 +308,13 @@ export const LocalFilePanel: React.FC<{
         {(isHost || snapshot.permissions.sharedPlaybackControls) && (
           <button
             type="button"
-            disabled={!canStart}
+            disabled={!canStart && !nativePlaybackTest}
             onClick={onStartMovie}
             data-testid="start-movie-button"
             className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-45"
           >
             <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-            Start Movie
+            {nativePlaybackTest ? 'Play Native Test' : 'Start Movie'}
           </button>
         )}
       </div>

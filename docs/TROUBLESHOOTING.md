@@ -34,9 +34,22 @@
 - **Cause**: Your microphone picks up movie or voice audio from your speakers.
 - **Fix**: Use headphones for best quality, and keep **Audio Ducking** off if speakers are used.
 
-### Screen Share has no audio
-- **Cause**: Browser/OS restrictions. On Windows Chrome/Edge, sharing a **Browser Tab** with **"Share tab audio"** checked is the most reliable method; sharing an individual application window often omits audio.
-- **Fix**: Switch source and choose **Entire Screen** (with Share system audio) or a **Browser Tab** (with Share tab audio).
+### Screen Share has no audio or VLC is missing from the window list
+- **Cause**: Browser/OS restrictions on Windows Chromium `DesktopCapturer`. Chromium hides minimized windows, exclusive fullscreen windows, elevated-privilege windows, or hardware-overlay surfaces (common with VLC's default Direct3D/OpenGL output). Window-level audio capture is also often unsupported on Windows.
+- **Fix**:
+  1. Keep VLC open and **unminimized**, and exit VLC **fullscreen** before clicking Share Screen.
+  2. Switch to the **Window** category in Chrome's sharing chooser.
+  3. If VLC still does not appear, try **Microsoft Edge** or share **Entire Screen**.
+  4. For both video and audio, opening a browser-compatible movie (MP4 H.264+AAC) in a **Chrome/Edge tab** and sharing that tab with **"Share tab audio"** checked is the most reliable option.
+
+### Diagnosing playback freezes with Native Playback Test & Export Diagnostics
+- Open **Diagnostics** (`Activity` icon) -> toggle **Native Playback Test** on to verify raw browser decoding without sync corrections, then click **Export JSON** to capture the bounded playback event timeline and WebRTC stats.
+
+### Local File Streaming shows connected, but receiver sees no video
+- Open **Diagnostics** -> **Movie / Screen Stream**:
+  - Check **Tracks (Local / Remote)**: `live / live` confirms capture and reception.
+  - Check **Enc / Sent Frames** on sender and **Recv / Decoded Frames** on receiver.
+  - If **ICE / Signaling** is `failed` or `disconnected` over Cloudflare Tunnel or different internet networks, configure `TURN_URLS` + `TURN_SHARED_SECRET` on the backend.
 
 ---
 

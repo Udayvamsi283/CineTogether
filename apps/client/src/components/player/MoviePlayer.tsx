@@ -12,8 +12,10 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { useSynchronizedPlayer } from '@/hooks/useSynchronizedPlayer';
+import { playbackDiagnostics } from '@/lib/diagnostics/playbackDiagnostics';
 import { loadSubtitleFile } from '@/lib/media/subtitles';
 import { roomController } from '@/services/roomController';
+import { useMediaStore } from '@/stores/useMediaStore';
 import { usePlaybackStore } from '@/stores/usePlaybackStore';
 import { useRoomStore } from '@/stores/useRoomStore';
 import { useUiStore } from '@/stores/useUiStore';
@@ -38,6 +40,41 @@ function formatClock(sec: number): string {
 
 const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
+/**
+ * Isolated timeline scrubber so frequent timeupdate ticks (4 Hz) only re-render
+ * this slim bar rather than the video element or setup panels.
+ */
+const TimelineScrubber: React.FC<{
+  canControlPlayback: boolean;
+  onSeek: (sec: number) => void;
+}> = React.memo(({ canControlPlayback, onSeek }) => {
+  const localCurrentTime = usePlaybackStore((s) => s.localCurrentTime);
+  const localDuration = usePlaybackStore((s) => s.localDuration);
+
+  return (
+    <div className="mb-2 flex items-center gap-3">
+      <span className="w-12 text-right font-mono text-[11px] text-zinc-300">
+        {formatClock(localCurrentTime)}
+      </span>
+      <input
+        type="range"
+        aria-label="Seek movie position"
+        min={0}
+        max={Math.max(localDuration, 1)}
+        step={0.1}
+        disabled={!canControlPlayback}
+        value={Math.min(localCurrentTime, Math.max(localDuration, 1))}
+        onChange={(e) => onSeek(Number(e.target.value))}
+        className="ct-slider h-1.5 flex-1 rounded-full bg-white/20 disabled:cursor-not-allowed disabled:opacity-60"
+      />
+      <span className="w-12 font-mono text-[11px] text-zinc-400">
+        {localDuration > 0 ? formatClock(localDuration) : '--:--'}
+      </span>
+    </div>
+  );
+});
+TimelineScrubber.displayName = 'TimelineScrubber';
+
 export const MoviePlayer: React.FC<MoviePlayerProps> = ({
   videoRef,
   theatreRef: _theatreRef,
@@ -51,13 +88,17 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const snapshot = useRoomStore((s) => s.snapshot);
+  // Narrow selectors to avoid unnecessary re-renders on unrelated room/chat/diagnostics updates
+  const viewingMode = useRoomStore((s) => s.snapshot?.viewingMode ?? 'idle');
+  const hostParticipantId = useRoomStore((s) => s.snapshot?.hostParticipantId ?? null);
+  const sharedPlaybackControls = useRoomStore(
+    (s) => s.snapshot?.permissions.sharedPlaybackControls ?? false,
+  );
+  const activeStream = useRoomStore((s) => s.snapshot?.activeStream ?? null);
   const participantId = useRoomStore((s) => s.participantId);
 
   const localObjectUrl = usePlaybackStore((s) => s.localObjectUrl);
   const localMetadata = usePlaybackStore((s) => s.localMetadata);
-  const localCurrentTime = usePlaybackStore((s) => s.localCurrentTime);
-  const localDuration = usePlaybackStore((s) => s.localDuration);
   const isLocallyPlaying = usePlaybackStore((s) => s.isLocallyPlaying);
   const isLocallyBuffering = usePlaybackStore((s) => s.isLocallyBuffering);
   const autoplayBlocked = usePlaybackStore((s) => s.autoplayBlocked);
@@ -66,7 +107,10 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
   const subtitles = usePlaybackStore((s) => s.subtitles);
   const activeSubtitleId = usePlaybackStore((s) => s.activeSubtitleId);
   const guestPlaybackRequest = usePlaybackStore((s) => s.guestPlaybackRequest);
-  const authoritativeState = usePlaybackStore((s) => s.authoritativeState);
+  const authoritativeRate = usePlaybackStore((s) => s.authoritativeState?.playbackRate ?? 1);
+  const authoritativePlaying = usePlaybackStore((s) => s.authoritativeState?.isPlaying ?? false);
+  const authoritativePos = usePlaybackStore((s) => s.authoritativeState?.position ?? 0);
+  const nativePlaybackTest = usePlaybackStore((s) => s.nativePlaybackTest);
 
   const movieVolume = useUiStore((s) => s.movieVolume);
   const movieMuted = useUiStore((s) => s.movieMuted);
@@ -79,9 +123,7 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
 
   useSynchronizedPlayer(videoRef);
 
-  const viewingMode = snapshot?.viewingMode ?? 'idle';
-  const isHost = snapshot?.hostParticipantId === participantId;
-  const activeStream = snapshot?.activeStream ?? null;
+  const isHost = hostParticipantId === participantId;
   const isStreamReceiver =
     (viewingMode === 'local_stream' || viewingMode === 'screen_share') &&
     activeStream !== null &&
@@ -93,49 +135,123 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
 
   const canControlPlayback =
     viewingMode === 'synchronized_local'
-      ? isHost || Boolean(snapshot?.permissions.sharedPlaybackControls)
+      ? isHost || sharedPlaybackControls
       : viewingMode === 'local_stream' && isHost;
 
-  // Bind src or srcObject onto <video> cleanly based on viewing mode
+  // Bind src or srcObject onto <video> cleanly based on viewing mode without redundant resets
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
 
     if (viewingMode === 'synchronized_local') {
-      video.srcObject = null;
+      if (video.srcObject !== null) {
+        video.srcObject = null;
+      }
       if (localObjectUrl) {
         if (video.getAttribute('src') !== localObjectUrl) {
           video.src = localObjectUrl;
+          playbackDiagnostics.record({
+            event: 'source_change',
+            video,
+            reason: 'Bound local movie blob URL',
+          });
         }
-      } else {
+      } else if (video.hasAttribute('src')) {
         video.removeAttribute('src');
         video.load();
+        playbackDiagnostics.record({
+          event: 'source_change',
+          video,
+          reason: 'Cleared local movie src',
+        });
       }
       return;
     }
 
     if (isStreamReceiver) {
-      video.removeAttribute('src');
-      const applyStream = (stream: MediaStream | null) => {
-        if (video.srcObject !== stream) {
-          video.srcObject = stream;
-        }
-        if (stream) {
-          void video.play().catch((err: unknown) => {
+      if (video.hasAttribute('src')) {
+        video.removeAttribute('src');
+      }
+
+      let currentStream: MediaStream | null = null;
+
+      const tryPlayRemote = () => {
+        if (!video.srcObject) return;
+        void video
+          .play()
+          .then(() => {
+            usePlaybackStore.getState().setAutoplayBlocked(false);
+            useMediaStore.getState().setStreamStage('receiving');
+          })
+          .catch((err: unknown) => {
             if (err instanceof DOMException && err.name === 'NotAllowedError') {
               usePlaybackStore.getState().setAutoplayBlocked(true);
+              useMediaStore.getState().setStreamStage('blocked');
             }
           });
+      };
+
+      const onAddTrack = (ev: MediaStreamTrackEvent) => {
+        // Re-bind srcObject if a video track arrives after initial audio-only playback
+        if (ev.track.kind === 'video' && currentStream) {
+          video.srcObject = null;
+          video.srcObject = currentStream;
+          playbackDiagnostics.record({
+            event: 'source_change',
+            video,
+            reason: 'Re-bound remote MediaStream after late video track arrival',
+          });
+        }
+        tryPlayRemote();
+      };
+
+      const applyStream = (stream: MediaStream | null) => {
+        if (currentStream && currentStream !== stream) {
+          currentStream.removeEventListener('addtrack', onAddTrack);
+        }
+        currentStream = stream;
+
+        if (video.srcObject !== stream) {
+          video.srcObject = stream;
+          playbackDiagnostics.record({
+            event: 'source_change',
+            video,
+            reason: stream
+              ? `Bound remote stream (videoTracks=${stream.getVideoTracks().length}, audioTracks=${stream.getAudioTracks().length})`
+              : 'Cleared remote stream',
+          });
+        }
+
+        if (stream) {
+          stream.removeEventListener('addtrack', onAddTrack);
+          stream.addEventListener('addtrack', onAddTrack);
+          tryPlayRemote();
         }
       };
-      return roomController.subscribeRemoteMediaStream(applyStream);
+
+      const unsubscribe = roomController.subscribeRemoteMediaStream(applyStream);
+      return () => {
+        if (currentStream) {
+          currentStream.removeEventListener('addtrack', onAddTrack);
+        }
+        unsubscribe();
+      };
     }
 
     if (isScreenShareSharer) {
-      video.removeAttribute('src');
+      if (video.hasAttribute('src')) {
+        video.removeAttribute('src');
+      }
       const outbound = roomController.getOutboundMediaStream();
-      video.srcObject = outbound;
-      video.muted = true; // Never echo local screen capture audio back to sharer
+      if (video.srcObject !== outbound) {
+        video.srcObject = outbound;
+        video.muted = true; // Never echo local screen capture audio back to sharer
+        playbackDiagnostics.record({
+          event: 'source_change',
+          video,
+          reason: 'Bound local screen-share preview stream',
+        });
+      }
       void video.play().catch(() => undefined);
     }
   }, [videoRef, viewingMode, localObjectUrl, isStreamReceiver, isScreenShareSharer]);
@@ -179,6 +295,15 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
     setActionError(null);
     const video = videoRef.current;
 
+    if (nativePlaybackTest && video) {
+      if (video.paused) {
+        await video.play().catch(() => undefined);
+      } else {
+        video.pause();
+      }
+      return;
+    }
+
     if (isStreamReceiver) {
       await roomController.requestGuestPlaybackChange(isLocallyPlaying ? 'pause' : 'play');
       return;
@@ -196,15 +321,15 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
     }
 
     try {
-      if (authoritativeState?.isPlaying) {
+      if (authoritativePlaying) {
         await roomController.sendPlaybackCommand({
           action: 'pause',
-          position: video?.currentTime ?? authoritativeState.position,
+          position: video?.currentTime ?? authoritativePos,
         });
       } else {
         await roomController.sendPlaybackCommand({
           action: 'play',
-          position: video?.currentTime ?? authoritativeState?.position ?? 0,
+          position: video?.currentTime ?? authoritativePos ?? 0,
         });
       }
     } catch (err) {
@@ -215,7 +340,14 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
   const handleSeek = async (targetSec: number) => {
     setActionError(null);
     const video = videoRef.current;
-    if (!canControlPlayback || !video) return;
+    if (!video) return;
+
+    if (nativePlaybackTest) {
+      video.currentTime = targetSec;
+      return;
+    }
+
+    if (!canControlPlayback) return;
 
     if (viewingMode === 'local_stream') {
       video.currentTime = targetSec;
@@ -235,11 +367,15 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
   const handleRateChange = async (rate: number) => {
     setActionError(null);
     const video = videoRef.current;
-    if (!canControlPlayback || !video) return;
-    if (viewingMode === 'local_stream') {
+    if (!video) return;
+
+    if (nativePlaybackTest || viewingMode === 'local_stream') {
       video.playbackRate = rate;
       return;
     }
+
+    if (!canControlPlayback) return;
+
     try {
       await roomController.sendPlaybackCommand({
         action: 'rate',
@@ -269,6 +405,9 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
       .play()
       .then(() => {
         usePlaybackStore.getState().setAutoplayBlocked(false);
+        if (isStreamReceiver) {
+          useMediaStore.getState().setStreamStage('receiving');
+        }
       })
       .catch(() => undefined);
   };
@@ -296,9 +435,18 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
 
   const syncBadge = (() => {
     if (viewingMode !== 'synchronized_local') return null;
+    if (nativePlaybackTest) {
+      return {
+        label: 'Native Test (Sync Off)',
+        cls: 'bg-sky-500/15 text-sky-300 border-sky-500/35',
+      };
+    }
     switch (syncStatus) {
       case 'synchronized':
-        return { label: 'Synchronized', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' };
+        return {
+          label: 'Synchronized',
+          cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+        };
       case 'correcting':
         return {
           label: `Correcting (${estimatedDriftMs ?? 0} ms)`,
@@ -340,8 +488,9 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
         ref={videoRef}
         playsInline
         preload="auto"
+        controls={nativePlaybackTest && viewingMode === 'synchronized_local'}
         onClick={() => {
-          if (hasVideoSource && canControlPlayback) {
+          if (!nativePlaybackTest && hasVideoSource && canControlPlayback) {
             void handlePlayPause();
           }
         }}
@@ -394,7 +543,7 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
         </div>
       )}
 
-      {/* Compact floating file info / mismatch badge when video is loaded */}
+      {/* Compact floating file info / mismatch badge when video is loaded & paused */}
       {hasVideoSource && viewingMode === 'synchronized_local' && !isLocallyPlaying && (
         <div className="absolute left-4 right-4 top-3 z-20">
           <LocalFilePanel
@@ -410,6 +559,13 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
           <p className="text-base font-semibold text-violet-100">
             Drop movie file to open locally
           </p>
+        </div>
+      )}
+
+      {/* Native Playback Test banner when enabled */}
+      {hasVideoSource && nativePlaybackTest && viewingMode === 'synchronized_local' && (
+        <div className="pointer-events-none absolute left-4 top-4 z-30 rounded-full border border-sky-500/40 bg-sky-950/85 px-3 py-1 text-[11px] font-medium text-sky-200 backdrop-blur-md">
+          Native Test (Sync Off) — Using raw HTMLVideoElement controls
         </div>
       )}
 
@@ -430,59 +586,45 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
             className="inline-flex items-center gap-2 rounded-2xl bg-violet-600 px-6 py-3.5 text-sm font-semibold text-white shadow-xl transition hover:bg-violet-500"
           >
             <Play className="h-5 w-5 fill-current" aria-hidden="true" />
-            Enable Playback (Click to Resume Audio & Video)
+            {isStreamReceiver
+              ? 'Enable Movie Audio / Playback'
+              : 'Enable Playback (Click to Resume Audio & Video)'}
           </button>
         </div>
       )}
 
       {/* Guest control request toast for host in streaming mode */}
       {isHost && guestPlaybackRequest && (
-          <div className="absolute left-4 top-4 z-30 flex items-center gap-3 rounded-xl border border-violet-500/35 bg-[#12121d]/95 px-3.5 py-2 text-xs text-zinc-100 shadow-xl backdrop-blur-md">
-            <span>
-              <strong>{guestPlaybackRequest.displayName}</strong> requested{' '}
-              {guestPlaybackRequest.action}
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                usePlaybackStore.getState().setGuestPlaybackRequest(null);
-                void handlePlayPause();
-              }}
-              className="rounded-lg bg-violet-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-violet-500"
-            >
-              Apply
-            </button>
-          </div>
-        )}
+        <div className="absolute left-4 top-4 z-30 flex items-center gap-3 rounded-xl border border-violet-500/35 bg-[#12121d]/95 px-3.5 py-2 text-xs text-zinc-100 shadow-xl backdrop-blur-md">
+          <span>
+            <strong>{guestPlaybackRequest.displayName}</strong> requested{' '}
+            {guestPlaybackRequest.action}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              usePlaybackStore.getState().setGuestPlaybackRequest(null);
+              void handlePlayPause();
+            }}
+            className="rounded-lg bg-violet-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-violet-500"
+          >
+            Apply
+          </button>
+        </div>
+      )}
 
-      {/* Bottom custom cinematic player controls */}
-      {hasVideoSource && (
+      {/* Bottom custom cinematic player controls (hidden if Native Playback Test uses browser native controls) */}
+      {hasVideoSource && !(nativePlaybackTest && viewingMode === 'synchronized_local') && (
         <div
           className={`absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/90 via-black/60 to-transparent px-4 pb-3 pt-10 transition-opacity duration-200 ${
             showControls ? 'opacity-100' : 'pointer-events-none opacity-0'
           }`}
         >
-          {/* Timeline: Seekable in Synced Local / Host Local Stream; Live badge for Stream Receiver */}
           {!isStreamReceiver && viewingMode !== 'screen_share' ? (
-            <div className="mb-2 flex items-center gap-3">
-              <span className="w-12 text-right font-mono text-[11px] text-zinc-300">
-                {formatClock(localCurrentTime)}
-              </span>
-              <input
-                type="range"
-                aria-label="Seek movie position"
-                min={0}
-                max={Math.max(localDuration, 1)}
-                step={0.1}
-                disabled={!canControlPlayback}
-                value={Math.min(localCurrentTime, Math.max(localDuration, 1))}
-                onChange={(e) => void handleSeek(Number(e.target.value))}
-                className="ct-slider h-1.5 flex-1 rounded-full bg-white/20 disabled:cursor-not-allowed disabled:opacity-60"
-              />
-              <span className="w-12 font-mono text-[11px] text-zinc-400">
-                {formatClock(localDuration)}
-              </span>
-            </div>
+            <TimelineScrubber
+              canControlPlayback={canControlPlayback || nativePlaybackTest}
+              onSeek={(sec) => void handleSeek(sec)}
+            />
           ) : (
             <div className="mb-2 flex items-center gap-2 text-[11px] text-zinc-300">
               <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-500/20 px-2.5 py-0.5 font-semibold text-rose-300">
@@ -582,7 +724,7 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
               {viewingMode === 'synchronized_local' && canControlPlayback && (
                 <select
                   aria-label="Playback speed"
-                  value={authoritativeState?.playbackRate ?? 1}
+                  value={authoritativeRate}
                   onChange={(e) => void handleRateChange(Number(e.target.value))}
                   className="rounded-lg border border-white/10 bg-black/60 px-2 py-1 text-[11px] text-zinc-200"
                 >

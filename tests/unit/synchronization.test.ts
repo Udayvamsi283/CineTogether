@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PlaybackState } from '@cinetogether/shared';
+import { playbackDiagnostics } from '@/lib/diagnostics/playbackDiagnostics';
 import { ClockSyncEngine } from '@/lib/synchronization/clockSync';
 import {
   computeExpectedPlaybackPosition,
@@ -14,7 +15,7 @@ import {
 import { computeQuickFileFingerprint } from '@/lib/media/fileVerification';
 import { convertSrtToWebVtt } from '@/lib/media/subtitles';
 
-describe('Synchronization Position & Drift Engine', () => {
+describe('Synchronization Position & Drift Engine (V1.1)', () => {
   const baseState: PlaybackState = {
     mediaId: 'movie-1',
     mediaGeneration: 1,
@@ -31,125 +32,208 @@ describe('Synchronization Position & Drift Engine', () => {
   });
 
   it('computes expected position using seconds and server ms timestamps cleanly', () => {
-    // 5.5 seconds after updatedAt at 1.0x rate
     expect(computeExpectedPlaybackPosition(baseState, 1_005_500, 600)).toBeCloseTo(125.5, 4);
-    // At 1.5x rate, 4 seconds elapsed => +6 seconds
     expect(
       computeExpectedPlaybackPosition({ ...baseState, playbackRate: 1.5 }, 1_004_000, 600),
     ).toBeCloseTo(126, 4);
   });
 
   it('clamps expected position to [0, duration] and handles future scheduled start', () => {
-    // Before scheduled start timestamp -> elapsed clamped to 0
     expect(computeExpectedPlaybackPosition(baseState, 999_500, 600)).toBe(120);
-    // Beyond duration -> clamped to duration
     expect(computeExpectedPlaybackPosition(baseState, 2_000_000, 180)).toBe(180);
   });
 
-  it('takes no action when drift is within ±100ms deadband', () => {
+  it('takes no action when drift is within ±250ms deadband', () => {
     const decision = evaluateDriftCorrection({
-      currentTimeSec: 120.06,
+      currentTimeSec: 120.2,
       expectedTimeSec: 120,
       authoritativeRate: 1,
       isPlaying: true,
       currentlySoftCorrecting: false,
-      nowPerfMs: 5000,
+      nowPerfMs: 20_000,
       lastHardSeekPerfMs: 0,
+      lastSeekOrStartPerfMs: 0,
     });
     expect(decision.action).toBe('none');
     expect(decision.targetRate).toBe(1);
     expect(decision.nextSoftCorrecting).toBe(false);
   });
 
-  it('applies bounded ±5% soft rate correction between 100ms and 500ms drift', () => {
-    // Local player is 250ms behind expected -> speed up within +5%
+  it('applies bounded ±3% soft rate correction between 250ms and 1500ms drift', () => {
     const behind = evaluateDriftCorrection({
-      currentTimeSec: 119.75,
+      currentTimeSec: 119.3,
       expectedTimeSec: 120,
       authoritativeRate: 1,
       isPlaying: true,
       currentlySoftCorrecting: false,
-      nowPerfMs: 5000,
+      nowPerfMs: 20_000,
       lastHardSeekPerfMs: 0,
+      lastSeekOrStartPerfMs: 0,
     });
     expect(behind.action).toBe('soft_rate');
     expect(behind.targetRate).toBeGreaterThan(1);
-    expect(behind.targetRate).toBeLessThanOrEqual(1.05);
+    expect(behind.targetRate).toBeLessThanOrEqual(1.03);
     expect(behind.nextSoftCorrecting).toBe(true);
 
-    // Local player is 300ms ahead -> slow down within -5%
     const ahead = evaluateDriftCorrection({
-      currentTimeSec: 120.3,
+      currentTimeSec: 120.9,
       expectedTimeSec: 120,
       authoritativeRate: 1,
       isPlaying: true,
       currentlySoftCorrecting: false,
-      nowPerfMs: 5000,
+      nowPerfMs: 20_000,
       lastHardSeekPerfMs: 0,
+      lastSeekOrStartPerfMs: 0,
     });
     expect(ahead.action).toBe('soft_rate');
     expect(ahead.targetRate).toBeLessThan(1);
-    expect(ahead.targetRate).toBeGreaterThanOrEqual(0.95);
+    expect(ahead.targetRate).toBeGreaterThanOrEqual(0.97);
   });
 
-  it('honors hysteresis when exiting soft correction', () => {
-    // 70ms drift is inside 100ms deadband, but > 45ms hysteresis exit threshold
+  it('honors 140ms hysteresis when exiting soft correction', () => {
+    // 180ms drift is inside 250ms deadband, but > 140ms hysteresis exit threshold
     const stillCorrecting = evaluateDriftCorrection({
-      currentTimeSec: 120.07,
+      currentTimeSec: 120.18,
       expectedTimeSec: 120,
       authoritativeRate: 1,
       isPlaying: true,
       currentlySoftCorrecting: true,
-      nowPerfMs: 5000,
+      nowPerfMs: 20_000,
       lastHardSeekPerfMs: 0,
+      lastSeekOrStartPerfMs: 0,
     });
     expect(stillCorrecting.action).toBe('soft_rate');
 
-    // 30ms drift exits soft correction
+    // 90ms drift exits soft correction
     const settled = evaluateDriftCorrection({
-      currentTimeSec: 120.03,
+      currentTimeSec: 120.09,
       expectedTimeSec: 120,
       authoritativeRate: 1,
       isPlaying: true,
       currentlySoftCorrecting: true,
-      nowPerfMs: 5000,
+      nowPerfMs: 20_000,
       lastHardSeekPerfMs: 0,
+      lastSeekOrStartPerfMs: 0,
     });
     expect(settled.action).toBe('none');
     expect(settled.nextSoftCorrecting).toBe(false);
   });
 
-  it('triggers hard seek above 500ms and respects cooldown', () => {
-    const hardSeek = evaluateDriftCorrection({
-      currentTimeSec: 118.8,
+  it('requires 3 consecutive >1500ms samples before hard seeking and respects 10s cooldown', () => {
+    // Sample 1: > 1500ms -> soft_rate while building persistence streak
+    const s1 = evaluateDriftCorrection({
+      currentTimeSec: 117.5,
       expectedTimeSec: 120,
       authoritativeRate: 1,
       isPlaying: true,
       currentlySoftCorrecting: false,
-      nowPerfMs: 5000,
-      lastHardSeekPerfMs: 1000,
+      consecutiveHardDriftSamples: 0,
+      nowPerfMs: 20_000,
+      lastHardSeekPerfMs: 0,
+      lastSeekOrStartPerfMs: 0,
     });
-    expect(hardSeek.action).toBe('hard_seek');
-    expect(hardSeek.seekToSec).toBe(120);
+    expect(s1.action).toBe('soft_rate');
+    expect(s1.nextHardDriftStreak).toBe(1);
 
-    // Within 2200ms cooldown -> falls back to bounded soft rate rather than seek loop
-    const duringCooldown = evaluateDriftCorrection({
-      currentTimeSec: 118.8,
+    // Sample 2: streak = 2
+    const s2 = evaluateDriftCorrection({
+      currentTimeSec: 117.5,
+      expectedTimeSec: 120,
+      authoritativeRate: 1,
+      isPlaying: true,
+      currentlySoftCorrecting: true,
+      consecutiveHardDriftSamples: s1.nextHardDriftStreak,
+      nowPerfMs: 22_000,
+      lastHardSeekPerfMs: 0,
+      lastSeekOrStartPerfMs: 0,
+    });
+    expect(s2.action).toBe('soft_rate');
+    expect(s2.nextHardDriftStreak).toBe(2);
+
+    // Sample 3: streak = 3 -> hard_seek!
+    const s3 = evaluateDriftCorrection({
+      currentTimeSec: 117.5,
+      expectedTimeSec: 120,
+      authoritativeRate: 1,
+      isPlaying: true,
+      currentlySoftCorrecting: true,
+      consecutiveHardDriftSamples: s2.nextHardDriftStreak,
+      nowPerfMs: 24_000,
+      lastHardSeekPerfMs: 0,
+      lastSeekOrStartPerfMs: 0,
+    });
+    expect(s3.action).toBe('hard_seek');
+    expect(s3.seekToSec).toBe(120);
+
+    // Within 10s cooldown -> falls back to soft_rate
+    const cooldown = evaluateDriftCorrection({
+      currentTimeSec: 117.5,
       expectedTimeSec: 120,
       authoritativeRate: 1,
       isPlaying: true,
       currentlySoftCorrecting: false,
-      nowPerfMs: 6000,
-      lastHardSeekPerfMs: 5000,
+      consecutiveHardDriftSamples: 3,
+      nowPerfMs: 28_000,
+      lastHardSeekPerfMs: 24_000,
+      lastSeekOrStartPerfMs: 24_000,
     });
-    expect(duringCooldown.action).toBe('soft_rate');
+    expect(cooldown.action).not.toBe('hard_seek');
+  });
+
+  it('suspends correction during seeking, stabilization window, or readyState < 2', () => {
+    const seeking = evaluateDriftCorrection({
+      currentTimeSec: 115,
+      expectedTimeSec: 120,
+      authoritativeRate: 1,
+      isPlaying: true,
+      isVideoSeeking: true,
+      readyState: 4,
+      currentlySoftCorrecting: false,
+      consecutiveHardDriftSamples: 3,
+      nowPerfMs: 20_000,
+      lastHardSeekPerfMs: 0,
+      lastSeekOrStartPerfMs: 0,
+    });
+    expect(seeking.action).toBe('none');
+    expect(seeking.reason).toBe('suspended_while_seeking');
+
+    const stabilizing = evaluateDriftCorrection({
+      currentTimeSec: 115,
+      expectedTimeSec: 120,
+      authoritativeRate: 1,
+      isPlaying: true,
+      isVideoSeeking: false,
+      readyState: 4,
+      currentlySoftCorrecting: false,
+      consecutiveHardDriftSamples: 3,
+      nowPerfMs: 21_000,
+      lastHardSeekPerfMs: 0,
+      lastSeekOrStartPerfMs: 19_500, // within 2500ms stabilization
+    });
+    expect(stabilizing.action).toBe('none');
+    expect(stabilizing.reason).toBe('suspended_post_seek_stabilization');
+
+    const notReady = evaluateDriftCorrection({
+      currentTimeSec: 115,
+      expectedTimeSec: 120,
+      authoritativeRate: 1,
+      isPlaying: true,
+      isVideoSeeking: false,
+      readyState: 1,
+      currentlySoftCorrecting: false,
+      consecutiveHardDriftSamples: 3,
+      nowPerfMs: 20_000,
+      lastHardSeekPerfMs: 0,
+      lastSeekOrStartPerfMs: 0,
+    });
+    expect(notReady.action).toBe('none');
+    expect(notReady.reason).toBe('suspended_insufficient_ready_state');
   });
 });
 
 describe('ClockSyncEngine', () => {
-  it('filters RTT outliers and tracks monotonic server time accurately', () => {
+  it('filters RTT outliers, handles positive/negative offsets, and maps monotonic time', () => {
     const engine = new ClockSyncEngine(10);
-    // Low-RTT samples showing server is ~5000ms ahead of perf baseline
     engine.recordSample({
       clientSendPerfMs: 100,
       clientReceivePerfMs: 120,
@@ -178,6 +262,65 @@ describe('ClockSyncEngine', () => {
     const est = engine.estimateServerNow(1000);
     expect(est).toBeGreaterThan(5950);
     expect(est).toBeLessThan(6050);
+  });
+
+  it('smoothly recalibrates mild jitter without sudden discontinuities', () => {
+    const engine = new ClockSyncEngine(10);
+    for (let i = 0; i < 4; i += 1) {
+      engine.recordSample({
+        clientSendPerfMs: 1000 + i * 100,
+        clientReceivePerfMs: 1020 + i * 100,
+        serverReceiveMs: 1010 + i * 100 + 2000,
+        serverSendMs: 1010 + i * 100 + 2000,
+      });
+    }
+    const before = engine.estimateServerNow(2000);
+    // Single 150ms asymmetric delay sample -> smoothed rather than full jump
+    engine.recordSample({
+      clientSendPerfMs: 1500,
+      clientReceivePerfMs: 1515,
+      serverReceiveMs: 1507 + 2150,
+      serverSendMs: 1508 + 2150,
+    });
+    const after = engine.estimateServerNow(2000);
+    expect(Math.abs(after - before)).toBeLessThan(100);
+  });
+});
+
+describe('PlaybackDiagnosticsLogger', () => {
+  it('stores bounded entries and exports sanitized JSON report', () => {
+    playbackDiagnostics.clear();
+    for (let i = 0; i < 420; i += 1) {
+      playbackDiagnostics.record({
+        event: 'playing',
+        revision: i,
+        mediaGeneration: 1,
+        reason: `Tick ${i}`,
+      });
+    }
+    expect(playbackDiagnostics.getEntries().length).toBe(400);
+
+    const json = playbackDiagnostics.buildExportReport({
+      roomId: 'room-1',
+      viewingMode: 'synchronized_local',
+      mediaGeneration: 1,
+      nativePlaybackTest: false,
+      pauseTogetherOnBuffering: false,
+      clockSync: {
+        offsetMs: 12,
+        rttMs: 25,
+        jitterMs: 3,
+        sampleCount: 5,
+        isSynchronized: true,
+      },
+      communicationStats: null,
+      mediaStats: null,
+      fileMetadata: null,
+    });
+    const parsed = JSON.parse(json) as { timeline: unknown[]; roomSummary: { roomId: string } };
+    expect(parsed.roomSummary.roomId).toBe('room-1');
+    expect(parsed.timeline).toHaveLength(400);
+    playbackDiagnostics.clear();
   });
 });
 

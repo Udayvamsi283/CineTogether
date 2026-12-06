@@ -311,7 +311,8 @@ export const SettingsModal: React.FC = () => {
                     Pause Together on Buffering
                   </span>
                   <span className="text-[11px] text-zinc-400">
-                    Automatically pause and resume together if either player stalls
+                    Disabled by default; opt-in to pause both viewers after 2.5s of sustained
+                    starvation
                   </span>
                 </div>
                 <input
@@ -323,6 +324,27 @@ export const SettingsModal: React.FC = () => {
                       pauseTogetherOnBuffering: e.target.checked,
                     })
                   }
+                />
+              </label>
+
+              <label className="flex items-center justify-between rounded-xl border border-sky-500/25 bg-sky-500/10 px-3.5 py-2.5">
+                <div>
+                  <span className="block font-medium text-sky-200">
+                    Native Playback Test (Diagnostic)
+                  </span>
+                  <span className="text-[11px] text-sky-300/80">
+                    Disables sync corrections and background hashing to test raw local browser
+                    decoding
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={playback.nativePlaybackTest}
+                  onChange={(e) => {
+                    playback.setNativePlaybackTest(e.target.checked);
+                    if (e.target.checked) roomController.pauseFileHashingForPlayback();
+                    else roomController.resumeFileHashingIfPaused();
+                  }}
                 />
               </label>
 

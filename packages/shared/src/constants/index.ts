@@ -2,17 +2,21 @@ import type { StreamingQualityPreset, ViewingMode } from '../types/index.js';
 
 export const SYNC_DEFAULTS = {
   /** Drift below this threshold requires no adjustment (ms). */
-  DRIFT_DEADBAND_MS: 100,
+  DRIFT_DEADBAND_MS: 250,
   /** Drift between deadband and this threshold uses gradual playbackRate adjustment (ms). */
-  DRIFT_SOFT_CORRECTION_MAX_MS: 500,
-  /** Maximum temporary relative playbackRate offset (±5%). */
-  DRIFT_RATE_OFFSET: 0.05,
+  DRIFT_SOFT_CORRECTION_MAX_MS: 1500,
+  /** Maximum temporary relative playbackRate offset (±3%). */
+  DRIFT_RATE_OFFSET: 0.03,
   /** Hysteresis threshold to exit soft correction and restore normal rate (ms). */
-  DRIFT_HYSTERESIS_EXIT_MS: 45,
+  DRIFT_HYSTERESIS_EXIT_MS: 140,
   /** Interval for local drift evaluation (ms). */
-  DRIFT_EVALUATION_INTERVAL_MS: 750,
-  /** Minimum cooldown between hard seeks to avoid oscillation (ms). */
-  SEEK_COOLDOWN_MS: 2200,
+  DRIFT_EVALUATION_INTERVAL_MS: 2000,
+  /** Number of consecutive eligible samples exceeding hard threshold before seeking. */
+  HARD_CORRECTION_PERSISTENCE: 3,
+  /** Minimum cooldown between automatic hard seeks to avoid oscillation (ms). */
+  SEEK_COOLDOWN_MS: 10000,
+  /** Post-seek / post-start stabilization window before drift or buffering triggers (ms). */
+  POST_SEEK_STABILIZATION_MS: 2500,
   /** Server periodic canonical playback state broadcast interval (ms). */
   SERVER_SNAPSHOT_INTERVAL_MS: 2500,
   /** Default scheduled playback start lead time (ms). */
@@ -24,8 +28,10 @@ export const SYNC_DEFAULTS = {
   QUICK_HASH_SAMPLE_BYTES: 1024 * 1024, // 1 MiB per region (start, middle, end)
   /** Bounded chunk size for Stage 2 incremental SHA-256 hashing in Web Worker (bytes). */
   FULL_HASH_CHUNK_BYTES: 4 * 1024 * 1024, // 4 MiB chunks
-  /** Debounce before broadcasting buffering pause (ms). */
-  BUFFERING_DEBOUNCE_MS: 650,
+  /** Sustained genuine starvation window before reporting buffering (ms). */
+  BUFFERING_DEBOUNCE_MS: 2500,
+  /** Disabled by default for local playback stability; opt-in via settings. */
+  PAUSE_TOGETHER_ON_BUFFERING_DEFAULT: false,
 } as const;
 
 export const ROOM_LIMITS = {

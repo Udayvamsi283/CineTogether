@@ -189,4 +189,59 @@ describe('RoomManager Core Logic', () => {
     expect(manager.getRoomCount()).toBe(0);
     expect(host.id).not.toBe(h2.id);
   });
+
+  it('disables pauseTogetherOnBuffering by default and prevents auto-resuming intentional pauses', () => {
+    const manager = new RoomManager(testConfig);
+    const { room, participant: host } = manager.createRoom({
+      displayName: 'Host',
+      socketId: 's1',
+    });
+    const { participant: guest } = manager.joinRoom({
+      inviteToken: room.inviteToken,
+      displayName: 'Guest',
+      socketId: 's2',
+    });
+    expect(room.permissions.pauseTogetherOnBuffering).toBe(false);
+
+    manager.updateReadiness(room.roomId, host.id, room.mediaGeneration, 'ready');
+    manager.updateReadiness(room.roomId, guest.id, room.mediaGeneration, 'ready');
+    manager.handlePlaybackCommand(room.roomId, host.id, {
+      commandId: 'cmd-start',
+      mediaGeneration: room.mediaGeneration,
+      action: 'play',
+      position: 0,
+    });
+
+    // Buffering event with pauseTogetherOnBuffering=false does NOT pause room
+    const ignored = manager.handleBuffering(room.roomId, guest.id, room.mediaGeneration, true);
+    expect(ignored.playbackState).toBeUndefined();
+    expect(room.playbackState.isPlaying).toBe(true);
+
+    // Enable opt-in pauseTogetherOnBuffering
+    manager.updatePermissions(room.roomId, host.id, { pauseTogetherOnBuffering: true });
+    const pausedByBuffering = manager.handleBuffering(
+      room.roomId,
+      guest.id,
+      room.mediaGeneration,
+      true,
+    );
+    expect(pausedByBuffering.playbackState?.isPlaying).toBe(false);
+
+    // Host intentionally issues pause -> clears autoPausedForBuffering
+    manager.handlePlaybackCommand(room.roomId, host.id, {
+      commandId: 'cmd-manual-pause',
+      mediaGeneration: room.mediaGeneration,
+      action: 'pause',
+    });
+
+    // Guest recovers from buffering -> must NOT auto-resume intentional pause
+    const afterManualPause = manager.handleBuffering(
+      room.roomId,
+      guest.id,
+      room.mediaGeneration,
+      false,
+    );
+    expect(afterManualPause.scheduledAction).toBeUndefined();
+    expect(room.playbackState.isPlaying).toBe(false);
+  });
 });

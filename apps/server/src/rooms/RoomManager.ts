@@ -210,7 +210,7 @@ export class RoomManager {
       hostParticipantId: participantId,
       permissions: {
         sharedPlaybackControls: false,
-        pauseTogetherOnBuffering: true,
+        pauseTogetherOnBuffering: SYNC_DEFAULTS.PAUSE_TOGETHER_ON_BUFFERING_DEFAULT,
       },
       playbackState: {
         mediaId: 'none',
@@ -825,7 +825,7 @@ export class RoomManager {
       if (
         room.permissions.pauseTogetherOnBuffering &&
         room.playbackState.isPlaying &&
-        now - room.lastAutoResumeAt > 1500
+        now - room.lastAutoResumeAt > 4000
       ) {
         const projected = computeProjectedPosition(room.playbackState, now);
         room.autoPausedForBuffering = true;
@@ -852,6 +852,7 @@ export class RoomManager {
 
     if (
       room.autoPausedForBuffering &&
+      !room.playbackState.isPlaying &&
       room.bufferingParticipantIds.size === 0 &&
       this.areAllConnectedReady(room)
     ) {
