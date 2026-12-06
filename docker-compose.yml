@@ -1,0 +1,36 @@
+services:
+  cinetogether:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cinetogether-app
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3001}:3001"
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      HOST: 0.0.0.0
+      APP_ORIGIN: ${APP_ORIGIN:-http://localhost:3001}
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      TRUST_PROXY: ${TRUST_PROXY:-true}
+      MAX_ROOMS: ${MAX_ROOMS:-200}
+      DEFAULT_ROOM_CAPACITY: ${DEFAULT_ROOM_CAPACITY:-2}
+      ROOM_IDLE_TIMEOUT_MS: ${ROOM_IDLE_TIMEOUT_MS:-3600000}
+      ROOM_MAX_LIFETIME_MS: ${ROOM_MAX_LIFETIME_MS:-43200000}
+      RECONNECT_GRACE_PERIOD_MS: ${RECONNECT_GRACE_PERIOD_MS:-45000}
+      STUN_URLS: ${STUN_URLS:-stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302}
+      TURN_URLS: ${TURN_URLS:-}
+      TURN_SHARED_SECRET: ${TURN_SHARED_SECRET:-}
+      TURN_CREDENTIAL_TTL_SECONDS: ${TURN_CREDENTIAL_TTL_SECONDS:-3600}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+
+  # Optional self-hosted Coturn relay (enable with: docker compose --profile turn up -d)
+  coturn:
+    image: coturn/coturn:4.6-alpine
+    container_name: cinetogether-coturn
+    profiles: ["turn"]
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./docker/coturn.conf.example:/etc/coturn/turnserver.conf:ro

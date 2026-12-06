@@ -1,0 +1,239 @@
+import React, { useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  FolderOpen,
+  MonitorUp,
+  Radio,
+  Square,
+} from 'lucide-react';
+import {
+  STREAMING_QUALITY_PRESETS,
+  type StreamingQualityPreset,
+} from '@cinetogether/shared';
+import { detectBrowserCapabilities } from '@/lib/media/capability';
+import { roomController } from '@/services/roomController';
+import { useDiagnosticsStore } from '@/stores/useDiagnosticsStore';
+import { useMediaStore } from '@/stores/useMediaStore';
+import { useRoomStore } from '@/stores/useRoomStore';
+import { useUiStore } from '@/stores/useUiStore';
+
+interface StreamControlsBarProps {
+  videoRef: React.RefObject<HTMLVideoElement | null>;
+}
+
+const QUALITY_OPTIONS: StreamingQualityPreset[] = ['auto', '720p', '1080p', '1440p', '4k'];
+
+export const StreamControlsBar: React.FC<StreamControlsBarProps> = ({ videoRef }) => {
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const snapshot = useRoomStore((s) => s.snapshot);
+  const participantId = useRoomStore((s) => s.participantId);
+  const preferredQuality = useUiStore((s) => s.preferredStreamQuality);
+  const setPreferredQuality = useUiStore((s) => s.setPreferredStreamQuality);
+  const screenShareAudioWarning = useMediaStore((s) => s.screenShareAudioWarning);
+  const mediaStats = useDiagnosticsStore((s) => s.mediaStats);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  if (!snapshot) return null;
+  if (snapshot.viewingMode !== 'local_stream' && snapshot.viewingMode !== 'screen_share') {
+    return null;
+  }
+
+  const caps = detectBrowserCapabilities();
+  const isHost = snapshot.hostParticipantId === participantId;
+  const activeStream = snapshot.activeStream;
+  const isSharer = activeStream?.sharerParticipantId === participantId;
+
+  const handleLocalStreamFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !videoRef.current) return;
+    setErrorMsg(null);
+    try {
+      await roomController.startLocalFileStream(
+        videoRef.current,
+        file,
+        preferredQuality,
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to start local stream.');
+    }
+  };
+
+  const handleStartScreenShare = async () => {
+    setErrorMsg(null);
+    try {
+      await roomController.startScreenShare(preferredQuality);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'NotAllowedError') {
+        setErrorMsg('Screen share selection was cancelled.');
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to start screen share.');
+      }
+    }
+  };
+
+  const handleQualityChange = async (next: StreamingQualityPreset) => {
+    setPreferredQuality(next);
+    if (isSharer) {
+      await roomController.applyMediaStreamQuality(next);
+    }
+  };
+
+  const achievedRes =
+    mediaStats?.videoWidth && mediaStats?.videoHeight
+      ? `${mediaStats.videoWidth}×${mediaStats.videoHeight}`
+      : null;
+  const achievedFps =
+    mediaStats?.framesPerSecond !== null && mediaStats?.framesPerSecond !== undefined
+      ? `${mediaStats.framesPerSecond} fps`
+      : null;
+  const achievedBitrate = isSharer
+    ? mediaStats?.sendBitrateKbps !== null && mediaStats?.sendBitrateKbps !== undefined
+      ? `${(mediaStats.sendBitrateKbps / 1000).toFixed(2)} Mbps`
+      : null
+    : mediaStats?.receiveBitrateKbps !== null && mediaStats?.receiveBitrateKbps !== undefined
+      ? `${(mediaStats.receiveBitrateKbps / 1000).toFixed(2)} Mbps`
+      : null;
+
+  return (
+    <div className="mx-auto w-full max-w-2xl rounded-2xl border border-white/12 bg-[#11111a]/90 p-4 text-xs shadow-2xl backdrop-blur-xl">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="video/*,.mkv,.mp4,.webm,.mov"
+        onChange={handleLocalStreamFile}
+        className="hidden"
+      />
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <div className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-300">
+            {snapshot.viewingMode === 'local_stream' ? (
+              <Radio className="h-4.5 w-4.5" aria-hidden="true" />
+            ) : (
+              <MonitorUp className="h-4.5 w-4.5" aria-hidden="true" />
+            )}
+          </div>
+          <div>
+            <h2 className="font-semibold text-zinc-100">
+              {snapshot.viewingMode === 'local_stream'
+                ? 'Local File Streaming (WebRTC Re-encoded)'
+                : 'Screen & Tab Sharing'}
+            </h2>
+            <p className="text-[11px] text-zinc-400">
+              {snapshot.viewingMode === 'local_stream'
+                ? 'Adaptive WebRTC stream; does not preserve original file quality.'
+                : 'Avoid sharing this CineTogether tab to prevent recursive hall-of-mirrors capture.'}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {(isHost || snapshot.viewingMode === 'screen_share') && (
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-300">
+              <span>Target:</span>
+              <select
+                aria-label="Streaming quality target"
+                value={preferredQuality}
+                onChange={(e) =>
+                  void handleQualityChange(e.target.value as StreamingQualityPreset)
+                }
+                className="rounded-lg border border-white/12 bg-[#0b0b11] px-2 py-1.5 text-xs text-zinc-100"
+              >
+                {QUALITY_OPTIONS.map((q) => (
+                  <option key={q} value={q}>
+                    {STREAMING_QUALITY_PRESETS[q].label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
+          {snapshot.viewingMode === 'local_stream' && isHost && (
+            <>
+              {!caps.captureStream ? (
+                <button
+                  type="button"
+                  onClick={() => void roomController.changeViewingMode('screen_share')}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3 py-2 font-semibold text-black hover:bg-amber-400"
+                >
+                  <MonitorUp className="h-3.5 w-3.5" aria-hidden="true" />
+                  Use Screen Share Fallback
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-3 py-2 font-semibold text-white hover:bg-violet-500"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                  {activeStream ? 'Replace Movie' : 'Select Movie to Stream'}
+                </button>
+              )}
+            </>
+          )}
+
+          {snapshot.viewingMode === 'screen_share' && (
+            <button
+              type="button"
+              disabled={!caps.getDisplayMedia}
+              onClick={() => void handleStartScreenShare()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-3 py-2 font-semibold text-white hover:bg-violet-500 disabled:opacity-50"
+            >
+              <MonitorUp className="h-3.5 w-3.5" aria-hidden="true" />
+              {activeStream ? 'Switch Shared Source' : 'Choose Screen / Tab'}
+            </button>
+          )}
+
+          {activeStream && (isSharer || isHost) && (
+            <button
+              type="button"
+              onClick={() => void roomController.stopActiveStream()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/15 px-3 py-2 font-semibold text-rose-200 hover:bg-rose-500/25"
+            >
+              <Square className="h-3 w-3 fill-current" aria-hidden="true" />
+              Stop Stream
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Achieved quality readout */}
+      {activeStream && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/8 bg-[#0b0b12] px-3 py-2 text-[11px] text-zinc-300">
+          <div className="flex items-center gap-2">
+            <span className="inline-flex h-2 w-2 rounded-full bg-rose-500" />
+            <span className="font-medium text-zinc-100">{activeStream.title}</span>
+            <span className="text-zinc-500">·</span>
+            <span>Requested: {STREAMING_QUALITY_PRESETS[activeStream.quality].label}</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 text-zinc-400">
+            <span>Actual: {achievedRes ?? 'Measuring...'}</span>
+            <span>FPS: {achievedFps ?? 'N/A'}</span>
+            <span>Bitrate: {achievedBitrate ?? 'N/A'}</span>
+            <span>Audio: {activeStream.hasAudio ? 'Active' : 'No audio track'}</span>
+          </div>
+        </div>
+      )}
+
+      {screenShareAudioWarning && (
+        <div
+          role="alert"
+          className="mt-2.5 flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200"
+        >
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
+          <span>{screenShareAudioWarning}</span>
+        </div>
+      )}
+
+      {errorMsg && (
+        <div
+          role="alert"
+          className="mt-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200"
+        >
+          {errorMsg}
+        </div>
+      )}
+    </div>
+  );
+};

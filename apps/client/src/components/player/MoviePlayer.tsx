@@ -1,0 +1,674 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Captions,
+  Film,
+  Maximize,
+  Minimize,
+  Pause,
+  Play,
+  RefreshCw,
+  Tv2,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { useSynchronizedPlayer } from '@/hooks/useSynchronizedPlayer';
+import { loadSubtitleFile } from '@/lib/media/subtitles';
+import { roomController } from '@/services/roomController';
+import { usePlaybackStore } from '@/stores/usePlaybackStore';
+import { useRoomStore } from '@/stores/useRoomStore';
+import { useUiStore } from '@/stores/useUiStore';
+import { LocalFilePanel } from './LocalFilePanel';
+import { StreamControlsBar } from '@/components/streaming/StreamControlsBar';
+
+interface MoviePlayerProps {
+  videoRef: React.RefObject<HTMLVideoElement | null>;
+  theatreRef: React.RefObject<HTMLDivElement | null>;
+  isFullscreen: boolean;
+  onToggleFullscreen: () => void;
+}
+
+function formatClock(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return '0:00';
+  const hrs = Math.floor(sec / 3600);
+  const mins = Math.floor((sec % 3600) / 60);
+  const secs = Math.floor(sec % 60);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${mins}:${pad(secs)}`;
+}
+
+const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
+
+export const MoviePlayer: React.FC<MoviePlayerProps> = ({
+  videoRef,
+  theatreRef: _theatreRef,
+  isFullscreen,
+  onToggleFullscreen,
+}) => {
+  const subtitleInputRef = useRef<HTMLInputElement>(null);
+  const idleTimerRef = useRef<number | null>(null);
+
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const snapshot = useRoomStore((s) => s.snapshot);
+  const participantId = useRoomStore((s) => s.participantId);
+
+  const localObjectUrl = usePlaybackStore((s) => s.localObjectUrl);
+  const localMetadata = usePlaybackStore((s) => s.localMetadata);
+  const localCurrentTime = usePlaybackStore((s) => s.localCurrentTime);
+  const localDuration = usePlaybackStore((s) => s.localDuration);
+  const isLocallyPlaying = usePlaybackStore((s) => s.isLocallyPlaying);
+  const isLocallyBuffering = usePlaybackStore((s) => s.isLocallyBuffering);
+  const autoplayBlocked = usePlaybackStore((s) => s.autoplayBlocked);
+  const syncStatus = usePlaybackStore((s) => s.syncStatus);
+  const estimatedDriftMs = usePlaybackStore((s) => s.estimatedDriftMs);
+  const subtitles = usePlaybackStore((s) => s.subtitles);
+  const activeSubtitleId = usePlaybackStore((s) => s.activeSubtitleId);
+  const guestPlaybackRequest = usePlaybackStore((s) => s.guestPlaybackRequest);
+  const authoritativeState = usePlaybackStore((s) => s.authoritativeState);
+
+  const movieVolume = useUiStore((s) => s.movieVolume);
+  const movieMuted = useUiStore((s) => s.movieMuted);
+  const objectFit = useUiStore((s) => s.objectFit);
+  const theatreMode = useUiStore((s) => s.theatreMode);
+  const setMovieVolume = useUiStore((s) => s.setMovieVolume);
+  const setMovieMuted = useUiStore((s) => s.setMovieMuted);
+  const setObjectFit = useUiStore((s) => s.setObjectFit);
+  const setTheatreMode = useUiStore((s) => s.setTheatreMode);
+
+  useSynchronizedPlayer(videoRef);
+
+  const viewingMode = snapshot?.viewingMode ?? 'idle';
+  const isHost = snapshot?.hostParticipantId === participantId;
+  const activeStream = snapshot?.activeStream ?? null;
+  const isStreamReceiver =
+    (viewingMode === 'local_stream' || viewingMode === 'screen_share') &&
+    activeStream !== null &&
+    activeStream.sharerParticipantId !== participantId;
+  const isScreenShareSharer =
+    viewingMode === 'screen_share' &&
+    activeStream !== null &&
+    activeStream.sharerParticipantId === participantId;
+
+  const canControlPlayback =
+    viewingMode === 'synchronized_local'
+      ? isHost || Boolean(snapshot?.permissions.sharedPlaybackControls)
+      : viewingMode === 'local_stream' && isHost;
+
+  // Bind src or srcObject onto <video> cleanly based on viewing mode
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+
+    if (viewingMode === 'synchronized_local') {
+      video.srcObject = null;
+      if (localObjectUrl) {
+        if (video.getAttribute('src') !== localObjectUrl) {
+          video.src = localObjectUrl;
+        }
+      } else {
+        video.removeAttribute('src');
+        video.load();
+      }
+      return;
+    }
+
+    if (isStreamReceiver) {
+      video.removeAttribute('src');
+      const applyStream = (stream: MediaStream | null) => {
+        if (video.srcObject !== stream) {
+          video.srcObject = stream;
+        }
+        if (stream) {
+          void video.play().catch((err: unknown) => {
+            if (err instanceof DOMException && err.name === 'NotAllowedError') {
+              usePlaybackStore.getState().setAutoplayBlocked(true);
+            }
+          });
+        }
+      };
+      return roomController.subscribeRemoteMediaStream(applyStream);
+    }
+
+    if (isScreenShareSharer) {
+      video.removeAttribute('src');
+      const outbound = roomController.getOutboundMediaStream();
+      video.srcObject = outbound;
+      video.muted = true; // Never echo local screen capture audio back to sharer
+      void video.play().catch(() => undefined);
+    }
+  }, [videoRef, viewingMode, localObjectUrl, isStreamReceiver, isScreenShareSharer]);
+
+  // Auto-hide controls after inactivity while playing
+  const pokeControls = () => {
+    setControlsVisible(true);
+    if (idleTimerRef.current !== null) {
+      window.clearTimeout(idleTimerRef.current);
+    }
+    if (isLocallyPlaying) {
+      idleTimerRef.current = window.setTimeout(() => {
+        setControlsVisible(false);
+      }, 3000);
+    }
+  };
+
+  const showControls = !isLocallyPlaying || controlsVisible;
+
+  useEffect(() => {
+    if (!isLocallyPlaying && idleTimerRef.current !== null) {
+      window.clearTimeout(idleTimerRef.current);
+      idleTimerRef.current = null;
+    }
+    return () => {
+      if (idleTimerRef.current !== null) {
+        window.clearTimeout(idleTimerRef.current);
+      }
+    };
+  }, [isLocallyPlaying]);
+
+  useEffect(() => {
+    if (!guestPlaybackRequest) return;
+    const timer = window.setTimeout(() => {
+      usePlaybackStore.getState().setGuestPlaybackRequest(null);
+    }, 8000);
+    return () => window.clearTimeout(timer);
+  }, [guestPlaybackRequest]);
+
+  const handlePlayPause = async () => {
+    setActionError(null);
+    const video = videoRef.current;
+
+    if (isStreamReceiver) {
+      await roomController.requestGuestPlaybackChange(isLocallyPlaying ? 'pause' : 'play');
+      return;
+    }
+
+    if (!canControlPlayback) return;
+
+    if (viewingMode === 'local_stream' && video) {
+      if (video.paused) {
+        await video.play().catch(() => undefined);
+      } else {
+        video.pause();
+      }
+      return;
+    }
+
+    try {
+      if (authoritativeState?.isPlaying) {
+        await roomController.sendPlaybackCommand({
+          action: 'pause',
+          position: video?.currentTime ?? authoritativeState.position,
+        });
+      } else {
+        await roomController.sendPlaybackCommand({
+          action: 'play',
+          position: video?.currentTime ?? authoritativeState?.position ?? 0,
+        });
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to start playback.');
+    }
+  };
+
+  const handleSeek = async (targetSec: number) => {
+    setActionError(null);
+    const video = videoRef.current;
+    if (!canControlPlayback || !video) return;
+
+    if (viewingMode === 'local_stream') {
+      video.currentTime = targetSec;
+      return;
+    }
+
+    try {
+      await roomController.sendPlaybackCommand({
+        action: 'seek',
+        position: targetSec,
+      });
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Seek failed.');
+    }
+  };
+
+  const handleRateChange = async (rate: number) => {
+    setActionError(null);
+    const video = videoRef.current;
+    if (!canControlPlayback || !video) return;
+    if (viewingMode === 'local_stream') {
+      video.playbackRate = rate;
+      return;
+    }
+    try {
+      await roomController.sendPlaybackCommand({
+        action: 'rate',
+        playbackRate: rate,
+      });
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not change speed.');
+    }
+  };
+
+  const handleSubtitleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const track = await loadSubtitleFile(file);
+      usePlaybackStore.getState().addSubtitleTrack(track);
+    } catch {
+      setActionError('Failed to parse subtitle file. Supported formats: .vtt and .srt.');
+    }
+  };
+
+  const handleEnableAutoplay = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    void video
+      .play()
+      .then(() => {
+        usePlaybackStore.getState().setAutoplayBlocked(false);
+      })
+      .catch(() => undefined);
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDraggingFile(false);
+    const file = e.dataTransfer.files?.[0];
+    if (!file) return;
+    if (viewingMode === 'synchronized_local') {
+      void roomController.selectLocalMovieFile(file);
+    } else if (viewingMode === 'local_stream' && isHost && videoRef.current) {
+      void roomController.startLocalFileStream(
+        videoRef.current,
+        file,
+        useUiStore.getState().preferredStreamQuality,
+      );
+    }
+  };
+
+  const hasVideoSource =
+    (viewingMode === 'synchronized_local' && Boolean(localObjectUrl)) ||
+    ((viewingMode === 'local_stream' || viewingMode === 'screen_share') &&
+      Boolean(activeStream));
+
+  const syncBadge = (() => {
+    if (viewingMode !== 'synchronized_local') return null;
+    switch (syncStatus) {
+      case 'synchronized':
+        return { label: 'Synchronized', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' };
+      case 'correcting':
+        return {
+          label: `Correcting (${estimatedDriftMs ?? 0} ms)`,
+          cls: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+        };
+      case 'reconnecting':
+        return { label: 'Reconnecting', cls: 'bg-rose-500/15 text-rose-300 border-rose-500/30' };
+      case 'unavailable':
+        return { label: 'Unavailable', cls: 'bg-rose-500/15 text-rose-300 border-rose-500/30' };
+      default:
+        return { label: 'Waiting', cls: 'bg-zinc-500/15 text-zinc-300 border-white/10' };
+    }
+  })();
+
+  const activeSub = subtitles.find((s) => s.id === activeSubtitleId) ?? null;
+
+  return (
+    <div
+      className="relative flex h-full w-full flex-col items-center justify-center overflow-hidden bg-black select-none"
+      onMouseMove={pokeControls}
+      onMouseLeave={() => isLocallyPlaying && setControlsVisible(false)}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDraggingFile(true);
+      }}
+      onDragLeave={() => setIsDraggingFile(false)}
+      onDrop={handleDrop}
+    >
+      <input
+        ref={subtitleInputRef}
+        type="file"
+        accept=".vtt,.srt,text/vtt"
+        onChange={handleSubtitleUpload}
+        className="hidden"
+      />
+
+      {/* Primary Video Surface */}
+      <video
+        ref={videoRef}
+        playsInline
+        preload="auto"
+        onClick={() => {
+          if (hasVideoSource && canControlPlayback) {
+            void handlePlayPause();
+          }
+        }}
+        className={`h-full w-full ${
+          objectFit === 'cover' ? 'object-cover' : 'object-contain'
+        } ${hasVideoSource ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
+      >
+        {activeSub && (
+          <track
+            key={activeSub.id}
+            kind="subtitles"
+            src={activeSub.objectUrl}
+            srcLang={activeSub.language}
+            label={activeSub.label}
+            default
+          />
+        )}
+      </video>
+
+      {/* Setup / Empty Stage Overlay */}
+      {!hasVideoSource && (
+        <div className="absolute inset-0 z-10 flex items-center justify-center p-4">
+          {viewingMode === 'synchronized_local' ? (
+            <LocalFilePanel
+              onStartMovie={() => void handlePlayPause()}
+              actionError={actionError}
+            />
+          ) : viewingMode === 'local_stream' || viewingMode === 'screen_share' ? (
+            <StreamControlsBar videoRef={videoRef} />
+          ) : (
+            <div className="max-w-md rounded-2xl border border-white/10 bg-[#11111a]/90 p-6 text-center backdrop-blur-xl">
+              <Film className="mx-auto h-8 w-8 text-violet-400" aria-hidden="true" />
+              <h2 className="mt-3 text-base font-semibold text-zinc-100">Theatre Idle</h2>
+              <p className="mt-1 text-xs text-zinc-400">
+                Choose a viewing mode from the bottom toolbar to begin watching together.
+              </p>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Streaming mode top compact bar when active stream is running */}
+      {hasVideoSource && (viewingMode === 'local_stream' || viewingMode === 'screen_share') && (
+        <div
+          className={`absolute left-4 right-4 top-3 z-20 transition-opacity duration-200 ${
+            showControls ? 'opacity-100' : 'pointer-events-none opacity-0'
+          }`}
+        >
+          <StreamControlsBar videoRef={videoRef} />
+        </div>
+      )}
+
+      {/* Compact floating file info / mismatch badge when video is loaded */}
+      {hasVideoSource && viewingMode === 'synchronized_local' && !isLocallyPlaying && (
+        <div className="absolute left-4 right-4 top-3 z-20">
+          <LocalFilePanel
+            onStartMovie={() => void handlePlayPause()}
+            actionError={actionError}
+          />
+        </div>
+      )}
+
+      {/* Drag and drop indicator */}
+      {isDraggingFile && (
+        <div className="pointer-events-none absolute inset-4 z-40 flex items-center justify-center rounded-2xl border-2 border-dashed border-violet-400 bg-violet-950/60 backdrop-blur-sm">
+          <p className="text-base font-semibold text-violet-100">
+            Drop movie file to open locally
+          </p>
+        </div>
+      )}
+
+      {/* Buffering indicator */}
+      {isLocallyBuffering && hasVideoSource && (
+        <div className="pointer-events-none absolute z-20 rounded-full border border-white/15 bg-black/75 px-4 py-2 text-xs font-medium text-zinc-200 backdrop-blur-md">
+          Buffering video...
+        </div>
+      )}
+
+      {/* Browser autoplay blocked overlay */}
+      {autoplayBlocked && (
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/70 backdrop-blur-sm">
+          <button
+            type="button"
+            onClick={handleEnableAutoplay}
+            data-testid="enable-playback-button"
+            className="inline-flex items-center gap-2 rounded-2xl bg-violet-600 px-6 py-3.5 text-sm font-semibold text-white shadow-xl transition hover:bg-violet-500"
+          >
+            <Play className="h-5 w-5 fill-current" aria-hidden="true" />
+            Enable Playback (Click to Resume Audio & Video)
+          </button>
+        </div>
+      )}
+
+      {/* Guest control request toast for host in streaming mode */}
+      {isHost && guestPlaybackRequest && (
+          <div className="absolute left-4 top-4 z-30 flex items-center gap-3 rounded-xl border border-violet-500/35 bg-[#12121d]/95 px-3.5 py-2 text-xs text-zinc-100 shadow-xl backdrop-blur-md">
+            <span>
+              <strong>{guestPlaybackRequest.displayName}</strong> requested{' '}
+              {guestPlaybackRequest.action}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                usePlaybackStore.getState().setGuestPlaybackRequest(null);
+                void handlePlayPause();
+              }}
+              className="rounded-lg bg-violet-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-violet-500"
+            >
+              Apply
+            </button>
+          </div>
+        )}
+
+      {/* Bottom custom cinematic player controls */}
+      {hasVideoSource && (
+        <div
+          className={`absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/90 via-black/60 to-transparent px-4 pb-3 pt-10 transition-opacity duration-200 ${
+            showControls ? 'opacity-100' : 'pointer-events-none opacity-0'
+          }`}
+        >
+          {/* Timeline: Seekable in Synced Local / Host Local Stream; Live badge for Stream Receiver */}
+          {!isStreamReceiver && viewingMode !== 'screen_share' ? (
+            <div className="mb-2 flex items-center gap-3">
+              <span className="w-12 text-right font-mono text-[11px] text-zinc-300">
+                {formatClock(localCurrentTime)}
+              </span>
+              <input
+                type="range"
+                aria-label="Seek movie position"
+                min={0}
+                max={Math.max(localDuration, 1)}
+                step={0.1}
+                disabled={!canControlPlayback}
+                value={Math.min(localCurrentTime, Math.max(localDuration, 1))}
+                onChange={(e) => void handleSeek(Number(e.target.value))}
+                className="ct-slider h-1.5 flex-1 rounded-full bg-white/20 disabled:cursor-not-allowed disabled:opacity-60"
+              />
+              <span className="w-12 font-mono text-[11px] text-zinc-400">
+                {formatClock(localDuration)}
+              </span>
+            </div>
+          ) : (
+            <div className="mb-2 flex items-center gap-2 text-[11px] text-zinc-300">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-500/20 px-2.5 py-0.5 font-semibold text-rose-300">
+                <span className="h-1.5 w-1.5 rounded-full bg-rose-400" />
+                LIVE STREAM
+              </span>
+              <span className="text-zinc-400">
+                Controlled by {activeStream?.sharerParticipantId === participantId ? 'you' : 'host'}
+              </span>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handlePlayPause()}
+                disabled={!canControlPlayback && !isStreamReceiver}
+                aria-label={
+                  isStreamReceiver
+                    ? 'Request host play or pause'
+                    : isLocallyPlaying
+                      ? 'Pause movie'
+                      : 'Play movie'
+                }
+                title={
+                  isStreamReceiver
+                    ? 'Request play/pause from host'
+                    : canControlPlayback
+                      ? 'Play / Pause (Space)'
+                      : 'Host controls playback'
+                }
+                className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-white/10 text-white transition hover:bg-violet-600 disabled:opacity-45"
+              >
+                {isLocallyPlaying ? (
+                  <Pause className="h-4 w-4 fill-current" aria-hidden="true" />
+                ) : (
+                  <Play className="h-4 w-4 fill-current" aria-hidden="true" />
+                )}
+              </button>
+
+              {/* Personal Volume */}
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setMovieMuted(!movieMuted)}
+                  aria-label={movieMuted ? 'Unmute movie' : 'Mute movie'}
+                  title="Mute / Unmute movie (M)"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-zinc-200 hover:bg-white/10"
+                >
+                  {movieMuted || movieVolume === 0 ? (
+                    <VolumeX className="h-4 w-4 text-rose-300" aria-hidden="true" />
+                  ) : (
+                    <Volume2 className="h-4 w-4" aria-hidden="true" />
+                  )}
+                </button>
+                <input
+                  type="range"
+                  aria-label="Personal movie volume"
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  value={movieMuted ? 0 : movieVolume}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setMovieMuted(v === 0);
+                    setMovieVolume(v);
+                  }}
+                  className="ct-slider w-20"
+                />
+              </div>
+
+              {localMetadata && localMetadata.width > 0 && (
+                <span className="hidden rounded-md border border-white/10 bg-black/50 px-2 py-0.5 text-[10px] font-medium text-zinc-300 sm:inline-block">
+                  {localMetadata.height >= 2160
+                    ? '4K UHD'
+                    : localMetadata.height >= 1440
+                      ? '1440p QHD'
+                      : `${localMetadata.width}×${localMetadata.height}`}
+                </span>
+              )}
+
+              {syncBadge && (
+                <button
+                  type="button"
+                  onClick={() => void roomController.runClockSyncBurst(3)}
+                  title="Click to resynchronize clock"
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10px] font-medium ${syncBadge.cls}`}
+                >
+                  <RefreshCw className="h-2.5 w-2.5" aria-hidden="true" />
+                  {syncBadge.label}
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              {viewingMode === 'synchronized_local' && canControlPlayback && (
+                <select
+                  aria-label="Playback speed"
+                  value={authoritativeState?.playbackRate ?? 1}
+                  onChange={(e) => void handleRateChange(Number(e.target.value))}
+                  className="rounded-lg border border-white/10 bg-black/60 px-2 py-1 text-[11px] text-zinc-200"
+                >
+                  {PLAYBACK_RATES.map((r) => (
+                    <option key={r} value={r}>
+                      {r}x
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {/* Subtitles */}
+              {viewingMode === 'synchronized_local' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (subtitles.length > 0 && activeSubtitleId) {
+                      usePlaybackStore.getState().setActiveSubtitleId(null);
+                    } else if (subtitles.length > 0) {
+                      usePlaybackStore
+                        .getState()
+                        .setActiveSubtitleId(subtitles[0]!.id);
+                    } else {
+                      subtitleInputRef.current?.click();
+                    }
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    subtitleInputRef.current?.click();
+                  }}
+                  aria-label="Subtitles (.vtt or .srt)"
+                  title={
+                    subtitles.length > 0
+                      ? 'Toggle subtitles (right-click to load another .vtt/.srt)'
+                      : 'Load local subtitles (.vtt or .srt)'
+                  }
+                  className={`inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs transition ${
+                    activeSubtitleId
+                      ? 'bg-violet-600/80 text-white'
+                      : 'text-zinc-300 hover:bg-white/10'
+                  }`}
+                >
+                  <Captions className="h-4 w-4" aria-hidden="true" />
+                  <span className="hidden text-[11px] sm:inline">CC</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setObjectFit(objectFit === 'contain' ? 'cover' : 'contain')}
+                aria-label="Toggle video fit or fill"
+                title={`Aspect: ${objectFit === 'contain' ? 'Fit (Original)' : 'Fill (Crop)'}`}
+                className="rounded-lg px-2 py-1 text-[11px] text-zinc-300 hover:bg-white/10"
+              >
+                {objectFit === 'contain' ? 'Fit' : 'Fill'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setTheatreMode(!theatreMode)}
+                aria-label="Toggle theatre mode"
+                title="Theatre Mode"
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition ${
+                  theatreMode ? 'bg-violet-600/80 text-white' : 'text-zinc-300 hover:bg-white/10'
+                }`}
+              >
+                <Tv2 className="h-4 w-4" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                onClick={onToggleFullscreen}
+                aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+                title="Fullscreen (F)"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-zinc-200 hover:bg-white/10"
+              >
+                {isFullscreen ? (
+                  <Minimize className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <Maximize className="h-4 w-4" aria-hidden="true" />
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

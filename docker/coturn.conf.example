@@ -1,0 +1,24 @@
+# Example Coturn configuration for CineTogether
+# Copy and customize realm, external-ip, and static-auth-secret before production use.
+
+listening-port=3478
+tls-listening-port=5349
+fingerprint
+use-auth-secret
+static-auth-secret=REPLACE_WITH_LONG_RANDOM_SECRET
+realm=turn.example.com
+
+# Restrict relay ports to a manageable range for firewall rules
+min-port=49152
+max-port=49352
+
+# Protect internal networks from being relayed through TURN
+no-loopback-peers
+no-multicast-peers
+denied-peer-ip=10.0.0.0-10.255.255.255
+denied-peer-ip=172.16.0.0-172.31.255.255
+denied-peer-ip=192.168.0.0-192.168.255.255
+denied-peer-ip=127.0.0.0-127.255.255.255
+
+# Uncomment and set to your public VPS IP if behind 1:1 NAT (e.g. AWS/GCP)
+# external-ip=203.0.113.10

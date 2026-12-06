@@ -1,0 +1,41 @@
+{
+  "name": "cinetogether",
+  "version": "1.0.0",
+  "private": true,
+  "description": "CineTogether — Synchronized personal movie watch-party web application",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=20.11.0",
+    "npm": ">=10.0.0"
+  },
+  "scripts": {
+    "dev": "concurrently -k -n server,client -c magenta,cyan \"npm run dev --workspace=@cinetogether/server\" \"npm run dev --workspace=@cinetogether/client\"",
+    "build": "npm run build --workspace=@cinetogether/shared && npm run build --workspace=@cinetogether/server && npm run build --workspace=@cinetogether/client",
+    "start": "node apps/server/dist/index.js",
+    "lint": "eslint .",
+    "typecheck": "npm run typecheck --workspace=@cinetogether/shared && npm run typecheck --workspace=@cinetogether/server && npm run typecheck --workspace=@cinetogether/client",
+    "test": "vitest run",
+    "test:unit": "vitest run --project unit",
+    "test:integration": "vitest run --project integration",
+    "test:e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.21.0",
+    "@playwright/test": "^1.51.0",
+    "@types/node": "^22.13.4",
+    "@vitejs/plugin-react": "^6.3.1",
+    "concurrently": "^9.1.2",
+    "eslint": "^9.21.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.15.0",
+    "supertest": "^7.1.0",
+    "typescript": "^5.7.3",
+    "typescript-eslint": "^8.24.1",
+    "@types/supertest": "^6.0.2",
+    "vitest": "^3.0.7"
+  }
+}
