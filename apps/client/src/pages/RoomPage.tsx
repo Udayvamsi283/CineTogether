@@ -48,10 +48,15 @@ export const RoomPage: React.FC = () => {
   const participantId = useRoomStore((s) => s.participantId);
   const inviteToken = useRoomStore((s) => s.inviteToken);
   const connectionStatus = useRoomStore((s) => s.connectionStatus);
+  const turnConfigured = useRoomStore((s) => s.turnConfigured);
 
   const cameraEnabled = useMediaStore((s) => s.cameraEnabled);
   const micEnabled = useMediaStore((s) => s.micEnabled);
   const mediaError = useMediaStore((s) => s.mediaError);
+  const commConnectionState = useMediaStore((s) => s.commConnectionState);
+  const mediaConnectionState = useMediaStore((s) => s.mediaConnectionState);
+  const commIceState = useMediaStore((s) => s.commIceState);
+  const mediaIceState = useMediaStore((s) => s.mediaIceState);
 
   const unreadCount = useChatStore((s) => s.unreadCount);
   const reactions = useChatStore((s) => s.reactions);
@@ -65,6 +70,17 @@ export const RoomPage: React.FC = () => {
   const setTheatreMode = useUiStore((s) => s.setTheatreMode);
 
   const caps = detectBrowserCapabilities();
+  const webrtcFailed =
+    commConnectionState === 'failed' ||
+    commIceState === 'failed' ||
+    mediaConnectionState === 'failed' ||
+    mediaIceState === 'failed';
+  const webrtcConnecting =
+    !webrtcFailed &&
+    (commConnectionState === 'connecting' ||
+      commIceState === 'checking' ||
+      mediaConnectionState === 'connecting' ||
+      mediaIceState === 'checking');
 
   useEffect(() => {
     const onFsChange = () => {
@@ -253,20 +269,35 @@ export const RoomPage: React.FC = () => {
 
             <span
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] ${
-                connectionStatus === 'connected'
-                  ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300'
-                  : 'border-amber-500/30 bg-amber-500/15 text-amber-300'
+                connectionStatus !== 'connected'
+                  ? 'border-amber-500/30 bg-amber-500/15 text-amber-300'
+                  : webrtcFailed
+                    ? 'border-rose-500/35 bg-rose-500/15 text-rose-200'
+                    : webrtcConnecting && connectedCount > 1
+                      ? 'border-amber-500/25 bg-amber-500/10 text-amber-200'
+                      : 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300'
               }`}
+              title={`Signaling: ${connectionStatus} | Webcam ICE: ${commIceState} | Stream ICE: ${mediaIceState}`}
             >
-              {connectionStatus === 'connected' ? (
-                <>
-                  <Wifi className="h-3 w-3" aria-hidden="true" />
-                  <span className="hidden md:inline">Connected</span>
-                </>
-              ) : (
+              {connectionStatus !== 'connected' ? (
                 <>
                   <WifiOff className="h-3 w-3" aria-hidden="true" />
                   <span className="hidden md:inline">Reconnecting...</span>
+                </>
+              ) : webrtcFailed ? (
+                <>
+                  <WifiOff className="h-3 w-3" aria-hidden="true" />
+                  <span className="hidden md:inline">WebRTC Failed</span>
+                </>
+              ) : webrtcConnecting && connectedCount > 1 ? (
+                <>
+                  <Wifi className="h-3 w-3" aria-hidden="true" />
+                  <span className="hidden md:inline">Connecting Media...</span>
+                </>
+              ) : (
+                <>
+                  <Wifi className="h-3 w-3" aria-hidden="true" />
+                  <span className="hidden md:inline">Connected</span>
                 </>
               )}
             </span>
@@ -375,6 +406,34 @@ export const RoomPage: React.FC = () => {
               ))}
             </AnimatePresence>
           </div>
+
+          {/* WebRTC cross-network connectivity failure banner */}
+          {webrtcFailed && connectedCount > 1 && (
+            <div
+              role="alert"
+              className="absolute left-1/2 top-14 z-40 flex max-w-xl -translate-x-1/2 flex-wrap items-center gap-2 rounded-xl border border-amber-500/40 bg-[#1a140b]/95 px-4 py-2 text-xs text-amber-200 shadow-2xl backdrop-blur-md"
+            >
+              <span>
+                {turnConfigured
+                  ? 'Peer-to-peer WebRTC media connection failed. Try refreshing TURN credentials and reconnecting.'
+                  : 'Direct WebRTC media connection failed between networks. Configure Metered Open Relay or Coturn TURN on the server.'}
+              </span>
+              <button
+                type="button"
+                onClick={() => void roomController.reconnectMedia()}
+                className="rounded-lg bg-amber-500/25 px-2.5 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-500/40"
+              >
+                Reconnect Media
+              </button>
+              <button
+                type="button"
+                onClick={() => setDiagnosticsOpen(true)}
+                className="text-[11px] font-semibold text-amber-300 underline"
+              >
+                Diagnostics
+              </button>
+            </div>
+          )}
 
           {/* Non-intrusive media/toolbar error banner */}
           {(mediaError || toolbarError) && (

@@ -8,21 +8,24 @@ import helmet from 'helmet';
 import { Server as SocketIOServer } from 'socket.io';
 import type { ClientToServerEvents, ServerToClientEvents } from '@cinetogether/shared';
 import type { ServerConfig } from './config/env.js';
-import { isTurnConfigured } from './services/iceService.js';
+import { IceServerService } from './services/iceService.js';
 import { registerSocketHandlers } from './sockets/registerSocketHandlers.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-function parseAllowedOrigins(originConfig: string): string[] {
-  return originConfig
-    .split(',')
-    .map((o) => o.trim())
+function parseAllowedOrigins(config: ServerConfig): string[] {
+  const candidates = [config.APP_ORIGIN, config.PUBLIC_URL, config.RENDER_EXTERNAL_URL]
+    .filter(Boolean)
+    .flatMap((raw) => raw.split(','))
+    .map((o) => o.trim().replace(/\/+$/, ''))
     .filter(Boolean);
+  return Array.from(new Set(candidates));
 }
 
 export function createAppServer(config: ServerConfig, clientDistDir?: string) {
   const app = express();
-  const allowedOrigins = parseAllowedOrigins(config.APP_ORIGIN);
+  const allowedOrigins = parseAllowedOrigins(config);
+  const iceService = new IceServerService(config);
 
   if (config.TRUST_PROXY) {
     app.set('trust proxy', 1);
@@ -55,7 +58,8 @@ export function createAppServer(config: ServerConfig, clientDistDir?: string) {
           callback(null, true);
           return;
         }
-        if (allowedOrigins.includes('*') || allowedOrigins.includes(origin)) {
+        const normalized = origin.replace(/\/+$/, '');
+        if (allowedOrigins.includes('*') || allowedOrigins.includes(normalized)) {
           callback(null, true);
           return;
         }
@@ -79,23 +83,29 @@ export function createAppServer(config: ServerConfig, clientDistDir?: string) {
     },
   });
 
-  const { roomManager, stopSyncBroadcast } = registerSocketHandlers(io, config);
+  const { roomManager, stopSyncBroadcast } = registerSocketHandlers(io, config, iceService);
 
   app.get('/api/health', (_req, res) => {
+    const provider = iceService.getProvider();
     res.json({
       status: 'ok',
       uptimeSeconds: Math.floor(process.uptime()),
       activeRooms: roomManager.getRoomCount(),
-      turnConfigured: isTurnConfigured(config),
+      turnConfigured: provider !== 'none',
+      turnProvider: provider,
+      stunServerCount: iceService.getStunServerCount(),
       timestamp: Date.now(),
     });
   });
 
   app.get('/api/capabilities', (_req, res) => {
+    const provider = iceService.getProvider();
     res.json({
       maxRoomCapacity: config.DEFAULT_ROOM_CAPACITY,
-      turnConfigured: isTurnConfigured(config),
-      publicUrl: config.PUBLIC_URL || null,
+      turnConfigured: provider !== 'none',
+      turnProvider: provider,
+      stunServerCount: iceService.getStunServerCount(),
+      publicUrl: config.PUBLIC_URL || config.RENDER_EXTERNAL_URL || null,
       roomIdleTimeoutMs: config.ROOM_IDLE_TIMEOUT_MS,
       reconnectGracePeriodMs: config.RECONNECT_GRACE_PERIOD_MS,
     });
@@ -127,5 +137,5 @@ export function createAppServer(config: ServerConfig, clientDistDir?: string) {
     }
   };
 
-  return { app, httpServer, io, roomManager, close };
+  return { app, httpServer, io, roomManager, iceService, close };
 }

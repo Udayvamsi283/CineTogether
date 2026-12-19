@@ -45,6 +45,9 @@ export const SettingsModal: React.FC = () => {
 
   const snapshot = useRoomStore((s) => s.snapshot);
   const participantId = useRoomStore((s) => s.participantId);
+  const turnConfigured = useRoomStore((s) => s.turnConfigured);
+  const turnProvider = useRoomStore((s) => s.turnProvider);
+  const iceWarning = useRoomStore((s) => s.iceWarning);
   const remoteParticipant = useRoomStore(selectRemoteParticipant);
   const isHost = snapshot?.hostParticipantId === participantId;
 
@@ -517,22 +520,31 @@ export const SettingsModal: React.FC = () => {
                   WebRTC Path:{' '}
                   <span className="text-violet-300">
                     {diagnostics.communicationStats?.isRelayed === true
-                      ? 'TURN Relayed'
+                      ? `TURN Relayed (${diagnostics.communicationStats.localCandidateType ?? 'relay'})`
                       : diagnostics.communicationStats?.isRelayed === false
-                        ? 'Direct P2P'
+                        ? `Direct P2P (${diagnostics.communicationStats.localCandidateType ?? 'host/srflx'})`
                         : 'Pending / Single Participant'}
                   </span>
                 </p>
                 <p className="mt-1 text-[11px] text-zinc-400">
-                  Communication ICE state: {media.commConnectionState} · Media stream ICE state:{' '}
-                  {media.mediaConnectionState}
+                  Communication ICE / Peer: {media.commIceState} / {media.commConnectionState} ·
+                  Media stream ICE / Peer: {media.mediaIceState} / {media.mediaConnectionState}
+                </p>
+                <p className="mt-1 text-[11px] text-zinc-400">
+                  TURN Relay: {turnConfigured ? `Configured (${turnProvider})` : 'Not configured (STUN only)'}
                 </p>
               </div>
+
+              {iceWarning && (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-[11px] text-amber-200">
+                  {iceWarning}
+                </div>
+              )}
 
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={() => roomController.reconnectMedia()}
+                  onClick={() => void roomController.reconnectMedia()}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-3.5 py-2 font-semibold text-white hover:bg-violet-500"
                 >
                   <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
@@ -551,10 +563,28 @@ export const SettingsModal: React.FC = () => {
                 </button>
               </div>
 
+              <label className="flex items-center justify-between gap-3 rounded-xl border border-white/8 bg-[#0b0b12] px-3.5 py-2.5">
+                <div>
+                  <span className="block font-medium text-zinc-200">
+                    Developer: Force TURN Relay
+                  </span>
+                  <span className="text-[11px] text-zinc-400">
+                    Sets iceTransportPolicy: &quot;relay&quot; to test cross-network TURN traversal
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  disabled={!turnConfigured && !media.forceTurnRelay}
+                  checked={media.forceTurnRelay}
+                  onChange={(e) => void roomController.setForceTurnRelay(e.target.checked)}
+                />
+              </label>
+
               <p className="text-[11px] leading-relaxed text-zinc-400">
-                If direct peer-to-peer fails on strict corporate/campus NAT or symmetric routers,
-                configure a TURN server (`TURN_URLS` + `TURN_SHARED_SECRET`) on your CineTogether
-                server so media can relay securely.
+                If direct peer-to-peer fails across different internet networks or symmetric NAT,
+                configure Metered Open Relay (`TURN_PROVIDER=metered` + `METERED_APP_NAME` +
+                `METERED_API_KEY`) or self-hosted Coturn (`TURN_URLS` + `TURN_SHARED_SECRET`) on
+                your CineTogether server.
               </p>
             </div>
           )}

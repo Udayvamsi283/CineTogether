@@ -23,7 +23,10 @@ interface MediaStoreState {
   selectedMicrophoneId: string;
   mediaError: string | null;
   commConnectionState: RTCPeerConnectionState | 'closed' | 'idle';
+  commIceState: RTCIceConnectionState | 'closed' | 'idle';
   mediaConnectionState: RTCPeerConnectionState | 'closed' | 'idle';
+  mediaIceState: RTCIceConnectionState | 'closed' | 'idle';
+  forceTurnRelay: boolean;
   streamStage: MediaStreamStage;
   screenShareAudioWarning: string | null;
   echoWarning: boolean;
@@ -38,7 +41,10 @@ interface MediaStoreState {
   setSelectedMicrophoneId: (id: string) => void;
   setMediaError: (err: string | null) => void;
   setCommConnectionState: (state: RTCPeerConnectionState | 'closed' | 'idle') => void;
+  setCommIceState: (state: RTCIceConnectionState | 'closed' | 'idle') => void;
   setMediaConnectionState: (state: RTCPeerConnectionState | 'closed' | 'idle') => void;
+  setMediaIceState: (state: RTCIceConnectionState | 'closed' | 'idle') => void;
+  setForceTurnRelay: (force: boolean) => void;
   setStreamStage: (stage: MediaStreamStage) => void;
   setScreenShareAudioWarning: (msg: string | null) => void;
   setEchoWarning: (warn: boolean) => void;
@@ -57,7 +63,10 @@ export const useMediaStore = create<MediaStoreState>((set) => ({
   selectedMicrophoneId: '',
   mediaError: null,
   commConnectionState: 'idle',
+  commIceState: 'idle',
   mediaConnectionState: 'idle',
+  mediaIceState: 'idle',
+  forceTurnRelay: false,
   streamStage: 'idle',
   screenShareAudioWarning: null,
   echoWarning: false,
@@ -72,7 +81,10 @@ export const useMediaStore = create<MediaStoreState>((set) => ({
   setSelectedMicrophoneId: (selectedMicrophoneId) => set({ selectedMicrophoneId }),
   setMediaError: (mediaError) => set({ mediaError }),
   setCommConnectionState: (commConnectionState) => set({ commConnectionState }),
+  setCommIceState: (commIceState) => set({ commIceState }),
   setMediaConnectionState: (mediaConnectionState) => set({ mediaConnectionState }),
+  setMediaIceState: (mediaIceState) => set({ mediaIceState }),
+  setForceTurnRelay: (forceTurnRelay) => set({ forceTurnRelay }),
   setStreamStage: (streamStage) => set({ streamStage }),
   setScreenShareAudioWarning: (screenShareAudioWarning) => set({ screenShareAudioWarning }),
   setEchoWarning: (echoWarning) => set({ echoWarning }),
@@ -85,7 +97,10 @@ export const useMediaStore = create<MediaStoreState>((set) => ({
       remoteSpeaking: false,
       mediaError: null,
       commConnectionState: 'idle',
+      commIceState: 'idle',
       mediaConnectionState: 'idle',
+      mediaIceState: 'idle',
+      forceTurnRelay: false,
       streamStage: 'idle',
       screenShareAudioWarning: null,
       isDuckingActive: false,

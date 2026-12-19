@@ -142,12 +142,24 @@ export interface IceServerConfig {
   credential?: string;
 }
 
+export type TurnProviderKind = 'none' | 'coturn' | 'metered';
+
+export interface IceConfigurationPayload {
+  iceServers: IceServerConfig[];
+  turnConfigured: boolean;
+  turnProvider: TurnProviderKind;
+  iceWarning?: string;
+}
+
 export interface RoomSessionCredentials {
   roomId: string;
   participantId: string;
   sessionToken: string;
   inviteToken?: string;
   iceServers: IceServerConfig[];
+  turnConfigured?: boolean;
+  turnProvider?: TurnProviderKind;
+  iceWarning?: string;
   snapshot: RoomSnapshot;
 }
 

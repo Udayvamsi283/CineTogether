@@ -1,6 +1,7 @@
 import {
   type AckResponse,
   type ChatMessage,
+  type IceConfigurationPayload,
   type LocalMediaMetadata,
   type PlaybackState,
   type RoomPermissions,
@@ -126,6 +127,16 @@ class RoomController {
             useMediaStore.getState().setStreamStage('idle');
           }
         }
+      },
+      onIceConnectionStateChange: (purpose, state) => {
+        if (purpose === 'communication') {
+          useMediaStore.getState().setCommIceState(state);
+        } else {
+          useMediaStore.getState().setMediaIceState(state);
+        }
+      },
+      onNeedFreshIceServers: async () => {
+        await this.refreshIceConfiguration();
       },
     });
   }
@@ -463,6 +474,7 @@ class RoomController {
       roomId: creds.roomId,
       localParticipantId: creds.participantId,
       iceServers: creds.iceServers,
+      iceTransportPolicy: useMediaStore.getState().forceTurnRelay ? 'relay' : 'all',
     });
 
     this.ensureCommunicationChannel();
@@ -1470,10 +1482,57 @@ class RoomController {
     getSocket().emit('reaction:send', { emoji });
   }
 
-  reconnectMedia(): void {
-    void this.peerManager.restartIce('communication');
+  async refreshIceConfiguration(): Promise<boolean> {
+    const socket = getSocket();
+    const roomState = useRoomStore.getState();
+    if (!socket.connected || !roomState.roomId || !roomState.participantId) {
+      return false;
+    }
+
+    const res = await new Promise<AckResponse<IceConfigurationPayload>>((resolve) => {
+      socket.emit('rtc:refresh-ice', resolve);
+    });
+
+    if (!res.ok) {
+      return false;
+    }
+
+    useRoomStore.getState().setIceConfig({
+      iceServers: res.data.iceServers,
+      turnConfigured: res.data.turnConfigured,
+      turnProvider: res.data.turnProvider,
+      iceWarning: res.data.iceWarning,
+    });
+
+    this.peerManager.updateIceConfiguration({
+      iceServers: res.data.iceServers,
+    });
+    return true;
+  }
+
+  async setForceTurnRelay(enabled: boolean): Promise<void> {
+    const mediaStore = useMediaStore.getState();
+    if (enabled && !useRoomStore.getState().turnConfigured) {
+      await this.refreshIceConfiguration();
+    }
+
+    mediaStore.setForceTurnRelay(enabled);
+    const nextPolicy: RTCIceTransportPolicy = enabled ? 'relay' : 'all';
+    this.peerManager.updateIceConfiguration({
+      iceTransportPolicy: nextPolicy,
+    });
+
+    await this.reconnectMedia();
+  }
+
+  async reconnectMedia(): Promise<void> {
+    await this.refreshIceConfiguration().catch(() => false);
+    const remote = selectRemoteParticipant(useRoomStore.getState());
+    if (!remote || !remote.connected) return;
+
+    await this.peerManager.restartIce('communication');
     if (useRoomStore.getState().snapshot?.activeStream) {
-      void this.peerManager.restartIce('media');
+      await this.peerManager.restartIce('media');
     }
   }
 

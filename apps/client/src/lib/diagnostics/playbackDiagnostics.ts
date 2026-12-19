@@ -180,6 +180,10 @@ class PlaybackDiagnosticsLogger {
     mediaGeneration: number | null;
     nativePlaybackTest: boolean;
     pauseTogetherOnBuffering: boolean;
+    turnConfigured?: boolean;
+    turnProvider?: string;
+    forceTurnRelay?: boolean;
+    iceWarning?: string | null;
     clockSync: ClockSyncStats;
     communicationStats: RtcChannelStats | null;
     mediaStats: RtcChannelStats | null;
@@ -201,6 +205,10 @@ class PlaybackDiagnosticsLogger {
         mediaGeneration: context.mediaGeneration,
         nativePlaybackTest: context.nativePlaybackTest,
         pauseTogetherOnBuffering: context.pauseTogetherOnBuffering,
+        turnConfigured: context.turnConfigured ?? false,
+        turnProvider: context.turnProvider ?? 'none',
+        forceTurnRelay: context.forceTurnRelay ?? false,
+        iceWarning: context.iceWarning ?? null,
       },
       localMediaMetadata: context.fileMetadata,
       clockSync: context.clockSync,

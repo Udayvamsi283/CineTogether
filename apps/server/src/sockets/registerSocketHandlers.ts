@@ -30,7 +30,7 @@ import {
 import type { ServerConfig } from '../config/env.js';
 import { TokenBucketRateLimiter } from '../middleware/rateLimiter.js';
 import { RoomError, RoomManager } from '../rooms/RoomManager.js';
-import { buildIceServers } from '../services/iceService.js';
+import { IceServerService } from '../services/iceService.js';
 import { generateId } from '../utils/crypto.js';
 import { logger } from '../utils/logger.js';
 
@@ -61,10 +61,12 @@ function safeAck<T>(ack: ((res: AckResponse<T>) => void) | undefined, res: AckRe
 export function registerSocketHandlers(
   io: TypedServer,
   config: ServerConfig,
+  iceService = new IceServerService(config),
 ): { roomManager: RoomManager; stopSyncBroadcast: () => void } {
   const generalLimiter = new TokenBucketRateLimiter(80, 25);
   const chatLimiter = new TokenBucketRateLimiter(12, 3);
   const roomCreationLimiter = new TokenBucketRateLimiter(10, 0.5);
+  const iceRefreshLimiter = new TokenBucketRateLimiter(6, 0.25);
 
   const roomManager = new RoomManager(config, {
     onParticipantLeft: (roomId, participantId, reason) => {
@@ -121,7 +123,7 @@ export function registerSocketHandlers(
       }
     };
 
-    socket.on('room:create', (rawPayload, ack) => {
+    socket.on('room:create', async (rawPayload, ack) => {
       try {
         enforceRate(roomCreationLimiter, clientKey);
         const parsed = createRoomSchema.safeParse(rawPayload);
@@ -151,9 +153,12 @@ export function registerSocketHandlers(
         socket.data.participantId = participant.id;
         socket.join(room.roomId);
 
+        const iceConfig = await iceService.getIceConfiguration(participant.id);
+
         logger.info('Room created', {
           roomId: room.roomId,
           participantId: participant.id,
+          turnProvider: iceConfig.turnProvider,
         });
 
         safeAck(ack, {
@@ -163,7 +168,10 @@ export function registerSocketHandlers(
             participantId: participant.id,
             sessionToken: participant.sessionToken,
             inviteToken: room.inviteToken,
-            iceServers: buildIceServers(config, participant.id),
+            iceServers: iceConfig.iceServers,
+            turnConfigured: iceConfig.turnConfigured,
+            turnProvider: iceConfig.turnProvider,
+            iceWarning: iceConfig.iceWarning,
             snapshot: roomManager.toSnapshot(room, true),
           },
         });
@@ -172,7 +180,7 @@ export function registerSocketHandlers(
       }
     });
 
-    socket.on('room:join', (rawPayload, ack) => {
+    socket.on('room:join', async (rawPayload, ack) => {
       try {
         enforceRate(roomCreationLimiter, clientKey);
         const parsed = joinRoomSchema.safeParse(rawPayload);
@@ -208,9 +216,12 @@ export function registerSocketHandlers(
           snapshot: roomManager.toSnapshot(room, false),
         });
 
+        const iceConfig = await iceService.getIceConfiguration(participant.id);
+
         logger.info('Participant joined', {
           roomId: room.roomId,
           participantId: participant.id,
+          turnProvider: iceConfig.turnProvider,
         });
 
         safeAck(ack, {
@@ -219,7 +230,10 @@ export function registerSocketHandlers(
             roomId: room.roomId,
             participantId: participant.id,
             sessionToken: participant.sessionToken,
-            iceServers: buildIceServers(config, participant.id),
+            iceServers: iceConfig.iceServers,
+            turnConfigured: iceConfig.turnConfigured,
+            turnProvider: iceConfig.turnProvider,
+            iceWarning: iceConfig.iceWarning,
             snapshot: roomManager.toSnapshot(room, false),
           },
         });
@@ -228,7 +242,7 @@ export function registerSocketHandlers(
       }
     });
 
-    socket.on('room:resume', (rawPayload, ack) => {
+    socket.on('room:resume', async (rawPayload, ack) => {
       try {
         enforceRate(generalLimiter, socket.id);
         const parsed = resumeRoomSchema.safeParse(rawPayload);
@@ -263,6 +277,7 @@ export function registerSocketHandlers(
           snapshot: roomManager.toSnapshot(room, false),
         });
 
+        const iceConfig = await iceService.getIceConfiguration(participant.id);
         const isHost = participant.id === room.hostParticipantId;
         safeAck(ack, {
           ok: true,
@@ -271,7 +286,10 @@ export function registerSocketHandlers(
             participantId: participant.id,
             sessionToken: participant.sessionToken,
             inviteToken: isHost ? room.inviteToken : undefined,
-            iceServers: buildIceServers(config, participant.id),
+            iceServers: iceConfig.iceServers,
+            turnConfigured: iceConfig.turnConfigured,
+            turnProvider: iceConfig.turnProvider,
+            iceWarning: iceConfig.iceWarning,
             snapshot: roomManager.toSnapshot(room, isHost),
           },
         });
@@ -784,6 +802,18 @@ export function registerSocketHandlers(
       }
     });
 
+    socket.on('rtc:refresh-ice', async (ack) => {
+      try {
+        enforceRate(iceRefreshLimiter, socket.id);
+        const { roomId, participantId } = requireAuth();
+        roomManager.requireParticipant(roomId, participantId);
+        const iceConfig = await iceService.getIceConfiguration(participantId);
+        safeAck(ack, { ok: true, data: iceConfig });
+      } catch (err) {
+        safeAck(ack, toAckError(err));
+      }
+    });
+
     socket.on('participant:media-state', (rawPayload, ack) => {
       try {
         enforceRate(generalLimiter, socket.id);
@@ -866,6 +896,7 @@ export function registerSocketHandlers(
     socket.on('disconnect', () => {
       generalLimiter.clearKey(socket.id);
       chatLimiter.clearKey(socket.id);
+      iceRefreshLimiter.clearKey(socket.id);
       const { roomId, participantId } = socket.data;
       if (roomId && participantId) {
         roomManager.handleDisconnect(roomId, participantId, socket.id);

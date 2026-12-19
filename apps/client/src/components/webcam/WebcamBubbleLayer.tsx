@@ -182,10 +182,33 @@ const HiddenRemoteAudio: React.FC<{
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    el.srcObject = stream;
-    el.volume = muted ? 0 : Math.max(0, Math.min(1, volume));
-    el.muted = muted;
-    if (stream) void el.play().catch(() => undefined);
+    if (!stream) {
+      el.srcObject = null;
+      return;
+    }
+
+    const syncAudio = () => {
+      if (el.srcObject !== stream) {
+        el.srcObject = stream;
+      }
+      el.volume = muted ? 0 : Math.max(0, Math.min(1, volume));
+      el.muted = muted;
+      void el.play().catch(() => undefined);
+    };
+
+    const onAddTrack = (ev: MediaStreamTrackEvent) => {
+      if (ev.track.kind === 'audio') {
+        el.srcObject = null;
+        el.srcObject = stream;
+        syncAudio();
+      }
+    };
+
+    syncAudio();
+    stream.addEventListener('addtrack', onAddTrack);
+    return () => {
+      stream.removeEventListener('addtrack', onAddTrack);
+    };
   }, [stream, volume, muted]);
   return <audio ref={ref} autoPlay playsInline className="hidden" />;
 };

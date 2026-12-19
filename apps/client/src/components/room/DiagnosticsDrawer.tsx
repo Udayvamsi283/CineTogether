@@ -33,23 +33,48 @@ const ChannelStatsCard: React.FC<{ title: string; stats: RtcChannelStats | null 
       </span>
     </div>
     <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
-      <dt className="text-zinc-500">ICE / Signaling</dt>
+      <dt className="text-zinc-500">ICE / Gathering</dt>
       <dd className="text-right font-mono text-zinc-300">
-        {valOrNa(stats?.iceConnectionState)} / {valOrNa(stats?.signalingState)}
+        {valOrNa(stats?.iceConnectionState)} / {valOrNa(stats?.iceGatheringState)}
       </dd>
 
-      <dt className="text-zinc-500">Path</dt>
+      <dt className="text-zinc-500">Signaling / SDP</dt>
+      <dd className="text-right font-mono text-zinc-300">
+        {valOrNa(stats?.signalingState)} / {valOrNa(stats?.sdpNegotiationStatus)}
+      </dd>
+
+      <dt className="text-zinc-500">ICE Policy / Restarts</dt>
+      <dd className="text-right font-mono text-zinc-300">
+        {valOrNa(stats?.iceTransportPolicy)} / {valOrNa(stats?.iceRestartAttempts)}
+      </dd>
+
+      <dt className="text-zinc-500">STUN / TURN Ready</dt>
+      <dd className="text-right font-mono text-zinc-300">
+        {stats ? `${stats.hasStunServer ? 'Yes' : 'No'} / ${stats.hasTurnServer ? 'Yes' : 'No'}` : 'N/A'}
+      </dd>
+
+      <dt className="text-zinc-500">Relay / Candidate</dt>
       <dd className="text-right font-mono text-zinc-300">
         {stats?.isRelayed === true
-          ? 'TURN Relayed'
+          ? `TURN (${valOrNa(stats.localCandidateType)}→${valOrNa(stats.remoteCandidateType)})`
           : stats?.isRelayed === false
-            ? `Direct (${stats.candidateType ?? 'P2P'})`
+            ? `Direct (${valOrNa(stats.localCandidateType)}→${valOrNa(stats.remoteCandidateType)})`
             : 'N/A'}
       </dd>
 
-      <dt className="text-zinc-500">Tracks (Local / Remote)</dt>
+      <dt className="text-zinc-500">ICE Candidate Errors</dt>
+      <dd className="text-right font-mono text-zinc-300">
+        {stats ? stats.iceCandidateErrorCount : 'N/A'}
+      </dd>
+
+      <dt className="text-zinc-500">Video Tracks (L / R)</dt>
       <dd className="text-right font-mono text-zinc-300">
         {valOrNa(stats?.localVideoTrackState)} / {valOrNa(stats?.remoteVideoTrackState)}
+      </dd>
+
+      <dt className="text-zinc-500">Audio Tracks (L / R)</dt>
+      <dd className="text-right font-mono text-zinc-300">
+        {valOrNa(stats?.localAudioTrackState)} / {valOrNa(stats?.remoteAudioTrackState)}
       </dd>
 
       <dt className="text-zinc-500">Network RTT</dt>
@@ -94,6 +119,11 @@ const ChannelStatsCard: React.FC<{ title: string; stats: RtcChannelStats | null 
         {valOrNa(stats?.codecName)} · {valOrNa(stats?.qualityLimitationReason)}
       </dd>
     </dl>
+    {stats?.lastIceCandidateError && (
+      <p className="mt-1.5 truncate text-[10px] text-amber-300/90" title={stats.lastIceCandidateError}>
+        Last ICE err: {stats.lastIceCandidateError}
+      </p>
+    )}
   </div>
 );
 
@@ -113,8 +143,12 @@ export const DiagnosticsDrawer: React.FC = () => {
   const localMetadata = usePlaybackStore((s) => s.localMetadata);
 
   const snapshot = useRoomStore((s) => s.snapshot);
+  const turnConfigured = useRoomStore((s) => s.turnConfigured);
+  const turnProvider = useRoomStore((s) => s.turnProvider);
+  const iceWarning = useRoomStore((s) => s.iceWarning);
   const localParticipant = useRoomStore(selectLocalParticipant);
   const streamStage = useMediaStore((s) => s.streamStage);
+  const forceTurnRelay = useMediaStore((s) => s.forceTurnRelay);
 
   const [, setTimelineTick] = useState(0);
 
@@ -152,6 +186,10 @@ export const DiagnosticsDrawer: React.FC = () => {
       mediaGeneration: snapshot?.mediaGeneration ?? null,
       nativePlaybackTest,
       pauseTogetherOnBuffering: Boolean(snapshot?.permissions.pauseTogetherOnBuffering),
+      turnConfigured,
+      turnProvider,
+      forceTurnRelay,
+      iceWarning,
       clockSync,
       communicationStats,
       mediaStats,
@@ -209,6 +247,39 @@ export const DiagnosticsDrawer: React.FC = () => {
         />
       </label>
 
+      {/* Developer Diagnostic Mode: Force TURN Relay */}
+      <label
+        className={`flex items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-xs ${
+          turnConfigured
+            ? 'border-violet-500/25 bg-violet-500/10'
+            : 'border-white/10 bg-white/4 opacity-70'
+        }`}
+      >
+        <div>
+          <span className="block font-semibold text-violet-200">
+            Force TURN Relay (Developer Test)
+          </span>
+          <span className="text-[10px] text-zinc-300/80">
+            {turnConfigured
+              ? `Uses iceTransportPolicy: "relay" via ${turnProvider} TURN`
+              : 'Requires TURN configuration (Metered Open Relay or Coturn)'}
+          </span>
+        </div>
+        <input
+          type="checkbox"
+          disabled={!turnConfigured && !forceTurnRelay}
+          checked={forceTurnRelay}
+          onChange={(e) => void roomController.setForceTurnRelay(e.target.checked)}
+          data-testid="force-turn-relay-toggle"
+        />
+      </label>
+
+      {iceWarning && (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-200">
+          {iceWarning}
+        </div>
+      )}
+
       {/* Sync metrics */}
       <div className="rounded-xl border border-white/8 bg-[#0b0b12] p-3">
         <div className="mb-2 flex items-center justify-between">
@@ -261,10 +332,17 @@ export const DiagnosticsDrawer: React.FC = () => {
         stats={mediaStats}
       />
 
-      {mediaStats?.connectionState === 'failed' && (
+      {(communicationStats?.connectionState === 'failed' ||
+        communicationStats?.iceConnectionState === 'failed' ||
+        mediaStats?.connectionState === 'failed' ||
+        mediaStats?.iceConnectionState === 'failed') && (
         <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-200">
-          Direct ICE failed. Cloudflare Tunnel carries HTTPS/Signaling only — configure a TURN relay
-          (`TURN_URLS` + `TURN_SHARED_SECRET`) for cross-NAT media relay.
+          <p className="font-semibold">WebRTC ICE connection failed.</p>
+          <p className="mt-1">
+            {turnConfigured
+              ? 'Try "Reconnect WebRTC Media" in Settings to request fresh TURN credentials and restart ICE.'
+              : 'No TURN server is configured. Configure Metered Open Relay (TURN_PROVIDER=metered) or Coturn (TURN_URLS + TURN_SHARED_SECRET) for cross-network relay.'}
+          </p>
         </div>
       )}
 

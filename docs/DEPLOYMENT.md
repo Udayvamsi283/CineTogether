@@ -70,17 +70,74 @@ Direct P2P works over STUN for many home networks, but symmetric NATs, CGNAT, or
 
 ---
 
-## 5. Cloudflare Quick Tunnel vs. WebRTC TURN
+## 5. Deploying on Render with Metered Open Relay (Cross-Network WebRTC)
+
+STUN alone works for many same-network or friendly NAT pairs, but two participants on different home ISPs, mobile hotspots, campus networks, or symmetric NATs frequently require a **TURN relay** for webcam bubbles and screen sharing / movie streaming.
+
+CineTogether supports **Metered Open Relay** (<https://www.metered.ca/tools/openrelay/>) server-side without exposing your API key to browsers.
+
+### Step 1: Metered Account & Credential Details Needed
+1. Create a free Metered account at <https://www.metered.ca/tools/openrelay/> (or log into the Metered dashboard -> **TURN Server**).
+2. Copy these two values from your Metered TURN app dashboard:
+   - **App Name** (`<your-app-name>` from `<your-app-name>.metered.live`) -> `METERED_APP_NAME`
+   - **Secret / API Key** -> `METERED_API_KEY`
+3. Do **not** copy `METERED_API_KEY` into `TURN_SHARED_SECRET` or any `VITE_*` variable. CineTogether fetches short-lived ICE credentials exclusively on the Node.js backend via `https://<METERED_APP_NAME>.metered.live/api/v1/turn/credentials`.
+
+### Step 2: Render Environment Variables
+In your Render Web Service (**Environment -> Environment Variables**), configure:
+
+```env
+NODE_ENV=production
+TRUST_PROXY=true
+APP_ORIGIN=https://<your-render-service>.onrender.com
+PUBLIC_URL=https://<your-render-service>.onrender.com
+
+# Enable Managed TURN (Metered Open Relay)
+TURN_PROVIDER=metered
+METERED_APP_NAME=<your-metered-app-name>
+METERED_API_KEY=<your-metered-api-key>
+
+# Keep STUN configured alongside TURN
+STUN_URLS=stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302
+```
+
+Notes:
+- Render automatically sets `RENDER_EXTERNAL_URL`, and CineTogether also trusts `APP_ORIGIN` and `PUBLIC_URL`. Setting both `APP_ORIGIN` and `PUBLIC_URL` to your `https://<your-render-service>.onrender.com` URL ensures CORS, CSP, and copied invite links match cleanly.
+- Ensure `TURN_SHARED_SECRET`, `TURN_URLS`, `TURN_USERNAME`, and `TURN_CREDENTIAL` remain blank when using `TURN_PROVIDER=metered` (do **not** paste your Metered API key into `TURN_SHARED_SECRET`).
+- After saving variables on Render, trigger a manual deploy or let Render restart the service, then verify `GET /api/health` reports `"turnProvider": "metered"` and `"turnConfigured": true`.
+
+### Step 3: Verify Relay-Only Connectivity (`Force TURN Relay`)
+1. Open the room in two separate browser sessions (ideally across two real networks, or two browser contexts on a TURN-enabled deployment).
+2. Open the **Diagnostics** drawer (`Activity` icon in top bar) or **Settings -> Connection**.
+3. Enable **Force TURN Relay (Developer Test)** (`iceTransportPolicy: "relay"`).
+4. Click **Reconnect WebRTC Media** if needed, then verify in **Diagnostics**:
+   - **Communication / Media ICE State** becomes `connected` or `completed`
+   - **Relay / Candidate** displays `TURN (relay→...)`
+   - Both webcam bubbles render live video frames and screen sharing/streaming frames increment under **Recv / Decoded Frames**.
+
+### Step 4: Switch Back to Automatic Direct-or-Relayed Connectivity
+1. Uncheck **Force TURN Relay (Developer Test)** in the **Diagnostics** drawer or **Settings -> Connection**.
+2. CineTogether restores `iceTransportPolicy: "all"` and restarts ICE so peers connect **Direct P2P** whenever NAT allows it and fall back to **TURN Relay** only when required (conserving TURN bandwidth quota).
+
+### Step 5: Monitor Your Free TURN Bandwidth Quota
+- Log into the **Metered Dashboard -> TURN Server -> Usage / Analytics** to track monthly relayed data usage against your free plan allowance.
+- **Mode A (Synchronized Local Playback)** sends movie bytes directly from each local disk (0 TURN movie bandwidth) and only relays webcam/mic media when direct P2P fails.
+- **Modes B & C (Local File Streaming / Screen Sharing)** relay full video bitrates whenever peers are forced onto TURN; lower the streaming quality target (`720p`) if you want to stretch monthly free TURN bandwidth.
+
+---
+
+## 6. Cloudflare Quick Tunnel vs. WebRTC TURN
 
 When testing via **Cloudflare Quick Tunnel** (`cloudflared tunnel --url http://localhost:3001`):
 - Cloudflare Tunnel provides HTTPS and WebSocket (`wss://`) transport for the web UI and Socket.IO signaling.
 - Cloudflare Quick Tunnel does **not** act as a WebRTC TURN relay for UDP/media streams.
 - **Mode A (Synced Local Playback)** works cleanly even if direct peer-to-peer media is blocked, because synchronization uses Socket.IO over HTTPS/WSS.
-- For webcam/microphone and **Modes B/C** across strict symmetric NATs or cellular networks, configure a TURN relay (`TURN_URLS` and `TURN_SHARED_SECRET`) on the server.
+- For webcam/microphone and **Modes B/C** across strict symmetric NATs or cellular networks, configure a TURN relay (Metered Open Relay or Coturn) on the server.
 
-## 6. Verifying Direct vs Relayed WebRTC
+## 7. Verifying Direct vs Relayed WebRTC
 
 1. Open the **Diagnostics** panel (`Activity` icon in top bar).
-2. Inspect **Webcam & Voice (WebRTC) -> Path** and **Movie / Screen Stream -> Path**:
-   - `Direct (host / srflx / prflx)` indicates peer-to-peer connectivity.
-   - `TURN Relayed` indicates traffic is flowing through your TURN server.
+2. Inspect **Webcam & Voice (WebRTC)** and **Movie / Screen Stream**:
+   - `Direct (...)` indicates peer-to-peer connectivity (`host`, `srflx`, or `prflx`).
+   - `TURN (relay→...)` indicates traffic is flowing through your configured TURN server.
+   - If `turnConfigured` is false or TURN credential retrieval fails, CineTogether falls back to STUN-only ICE and surfaces an explicit warning in Settings and Diagnostics.

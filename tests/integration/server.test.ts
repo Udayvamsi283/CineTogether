@@ -4,6 +4,7 @@ import { io as ioClient, type Socket } from 'socket.io-client';
 import type {
   AckResponse,
   ClientToServerEvents,
+  IceConfigurationPayload,
   RoomSessionCredentials,
   ServerToClientEvents,
 } from '@cinetogether/shared';
@@ -53,6 +54,9 @@ describe('CineTogether Server Integration Tests', () => {
     const health = await request(server.app).get('/api/health').expect(200);
     expect(health.body.status).toBe('ok');
     expect(typeof health.body.activeRooms).toBe('number');
+    expect(health.body.turnProvider).toBeDefined();
+    expect(typeof health.body.turnConfigured).toBe('boolean');
+    expect(typeof health.body.stunServerCount).toBe('number');
 
     const caps = await request(server.app).get('/api/capabilities').expect(200);
     expect(caps.body.maxRoomCapacity).toBe(2);
@@ -223,6 +227,21 @@ describe('CineTogether Server Integration Tests', () => {
         );
       });
       expect(streamRes.ok).toBe(true);
+
+      // 9b. Joined participant can refresh ICE config; unjoined socket is rejected
+      const refreshAck = await new Promise<AckResponse<IceConfigurationPayload>>((resolve) => {
+        hostClient.emit('rtc:refresh-ice', resolve);
+      });
+      expect(refreshAck.ok).toBe(true);
+      if (refreshAck.ok) {
+        expect(Array.isArray(refreshAck.data.iceServers)).toBe(true);
+        expect(refreshAck.data.turnProvider).toBeDefined();
+      }
+
+      const outsiderIceAck = await new Promise<AckResponse<IceConfigurationPayload>>((resolve) => {
+        outsiderClient.emit('rtc:refresh-ice', resolve);
+      });
+      expect(outsiderIceAck.ok).toBe(false);
 
       // 10. Guest disconnect and reconnect via room:resume
       guestClient.disconnect();

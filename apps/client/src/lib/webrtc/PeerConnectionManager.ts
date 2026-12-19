@@ -8,17 +8,30 @@ import {
   type WebRtcPurpose,
 } from '@cinetogether/shared';
 
+export type SdpNegotiationStatus = 'idle' | 'negotiating' | 'stable' | 'failed';
+
 export interface RtcChannelStats {
   purpose: WebRtcPurpose;
   connectionState: RTCPeerConnectionState | 'closed';
   iceConnectionState: RTCIceConnectionState | 'closed';
   iceGatheringState: RTCIceGatheringState | 'complete';
   signalingState: RTCSignalingState | 'closed';
+  sdpNegotiationStatus: SdpNegotiationStatus;
+  iceTransportPolicy: RTCIceTransportPolicy;
+  hasStunServer: boolean;
+  hasTurnServer: boolean;
   candidateType: string | null;
+  localCandidateType: string | null;
+  remoteCandidateType: string | null;
   isRelayed: boolean | null;
   localCandidateProtocol: string | null;
+  iceCandidateErrorCount: number;
+  lastIceCandidateError: string | null;
+  iceRestartAttempts: number;
   localVideoTrackState: MediaStreamTrackState | 'none';
+  localAudioTrackState: MediaStreamTrackState | 'none';
   remoteVideoTrackState: MediaStreamTrackState | 'none';
+  remoteAudioTrackState: MediaStreamTrackState | 'none';
   rttMs: number | null;
   sendBitrateKbps: number | null;
   receiveBitrateKbps: number | null;
@@ -53,12 +66,18 @@ interface ManagedChannel {
   polite: boolean;
   pc: RTCPeerConnection;
   makingOffer: boolean;
+  pendingNegotiation: boolean;
   ignoreOffer: boolean;
   isSettingRemoteAnswerPending: boolean;
+  sdpNegotiationStatus: SdpNegotiationStatus;
   pendingCandidates: RTCIceCandidateInit[];
   remoteStream: MediaStream;
   prevStatsSample: PreviousBytesSample | null;
   sendersByKind: Map<'audio' | 'video', RTCRtpSender>;
+  iceCandidateErrorCount: number;
+  lastIceCandidateError: string | null;
+  iceRestartAttempts: number;
+  lastIceRestartAtMs: number;
 }
 
 export interface PeerSignalingCallbacks {
@@ -69,6 +88,27 @@ export interface PeerSignalingCallbacks {
   onRemoteTrack: (purpose: WebRtcPurpose, stream: MediaStream, track: MediaStreamTrack) => void;
   onRemoteStreamCleared: (purpose: WebRtcPurpose) => void;
   onConnectionStateChange: (purpose: WebRtcPurpose, state: RTCPeerConnectionState) => void;
+  onIceConnectionStateChange?: (purpose: WebRtcPurpose, state: RTCIceConnectionState) => void;
+  onNeedFreshIceServers?: () => Promise<void>;
+}
+
+const MAX_AUTO_ICE_RESTARTS = 3;
+const ICE_RESTART_COOLDOWN_MS = 3500;
+
+export function summarizeIceServers(servers: IceServerConfig[]): {
+  hasStunServer: boolean;
+  hasTurnServer: boolean;
+} {
+  let hasStunServer = false;
+  let hasTurnServer = false;
+  for (const server of servers) {
+    const urls = Array.isArray(server.urls) ? server.urls : [server.urls];
+    for (const url of urls) {
+      if (/^stuns?:/i.test(url)) hasStunServer = true;
+      if (/^turns?:/i.test(url)) hasTurnServer = true;
+    }
+  }
+  return { hasStunServer, hasTurnServer };
 }
 
 export class PeerConnectionManager {
@@ -76,6 +116,7 @@ export class PeerConnectionManager {
   private roomId: string | null = null;
   private localParticipantId: string | null = null;
   private iceServers: IceServerConfig[] = [];
+  private iceTransportPolicy: RTCIceTransportPolicy = 'all';
 
   constructor(private readonly callbacks: PeerSignalingCallbacks) {}
 
@@ -83,10 +124,89 @@ export class PeerConnectionManager {
     roomId: string;
     localParticipantId: string;
     iceServers: IceServerConfig[];
+    iceTransportPolicy?: RTCIceTransportPolicy;
   }): void {
     this.roomId = params.roomId;
     this.localParticipantId = params.localParticipantId;
     this.iceServers = params.iceServers;
+    if (params.iceTransportPolicy) {
+      this.iceTransportPolicy = params.iceTransportPolicy;
+    }
+    this.applyConfigurationToOpenChannels();
+  }
+
+  updateIceConfiguration(params: {
+    iceServers?: IceServerConfig[];
+    iceTransportPolicy?: RTCIceTransportPolicy;
+  }): void {
+    if (params.iceServers) {
+      this.iceServers = params.iceServers;
+    }
+    if (params.iceTransportPolicy) {
+      this.iceTransportPolicy = params.iceTransportPolicy;
+    }
+    this.applyConfigurationToOpenChannels();
+  }
+
+  getIceSummary(): {
+    iceServers: IceServerConfig[];
+    iceTransportPolicy: RTCIceTransportPolicy;
+    hasStunServer: boolean;
+    hasTurnServer: boolean;
+  } {
+    return {
+      iceServers: this.iceServers,
+      iceTransportPolicy: this.iceTransportPolicy,
+      ...summarizeIceServers(this.iceServers),
+    };
+  }
+
+  private applyConfigurationToOpenChannels(): void {
+    for (const channel of this.channels.values()) {
+      if (channel.pc.connectionState === 'closed') continue;
+      try {
+        channel.pc.setConfiguration({
+          iceServers: this.iceServers as RTCIceServer[],
+          iceTransportPolicy: this.iceTransportPolicy,
+        });
+      } catch {
+        // Ignore if browser rejects dynamic setConfiguration in current state
+      }
+    }
+  }
+
+  private async trySendOffer(channel: ManagedChannel): Promise<void> {
+    if (this.channels.get(channel.purpose) !== channel) return;
+    if (channel.pc.connectionState === 'closed') return;
+
+    if (channel.makingOffer || channel.pc.signalingState !== 'stable') {
+      channel.pendingNegotiation = true;
+      return;
+    }
+
+    try {
+      channel.makingOffer = true;
+      channel.pendingNegotiation = false;
+      channel.sdpNegotiationStatus = 'negotiating';
+      await channel.pc.setLocalDescription();
+      if (channel.pc.localDescription && this.roomId) {
+        this.callbacks.sendDescription({
+          roomId: this.roomId,
+          targetParticipantId: channel.remoteParticipantId,
+          purpose: channel.purpose,
+          peerGeneration: channel.peerGeneration,
+          description: {
+            type: channel.pc.localDescription.type as 'offer' | 'answer',
+            sdp: channel.pc.localDescription.sdp,
+          },
+        });
+      }
+    } catch {
+      channel.sdpNegotiationStatus = 'failed';
+      channel.pendingNegotiation = true;
+    } finally {
+      channel.makingOffer = false;
+    }
   }
 
   async ensureChannel(
@@ -121,6 +241,7 @@ export class PeerConnectionManager {
 
     const pc = new RTCPeerConnection({
       iceServers: this.iceServers as RTCIceServer[],
+      iceTransportPolicy: this.iceTransportPolicy,
       iceCandidatePoolSize: 2,
     });
 
@@ -131,35 +252,31 @@ export class PeerConnectionManager {
       polite,
       pc,
       makingOffer: false,
+      pendingNegotiation: false,
       ignoreOffer: false,
       isSettingRemoteAnswerPending: false,
+      sdpNegotiationStatus: 'idle',
       pendingCandidates: [],
       remoteStream: new MediaStream(),
       prevStatsSample: null,
       sendersByKind: new Map(),
+      iceCandidateErrorCount: 0,
+      lastIceCandidateError: null,
+      iceRestartAttempts: 0,
+      lastIceRestartAtMs: 0,
     };
 
-    pc.onnegotiationneeded = async () => {
+    pc.onnegotiationneeded = () => {
+      void this.trySendOffer(channel);
+    };
+
+    pc.onsignalingstatechange = () => {
       if (this.channels.get(purpose) !== channel) return;
-      try {
-        channel.makingOffer = true;
-        await pc.setLocalDescription();
-        if (pc.localDescription && this.roomId) {
-          this.callbacks.sendDescription({
-            roomId: this.roomId,
-            targetParticipantId: channel.remoteParticipantId,
-            purpose: channel.purpose,
-            peerGeneration: channel.peerGeneration,
-            description: {
-              type: pc.localDescription.type as 'offer' | 'answer',
-              sdp: pc.localDescription.sdp,
-            },
-          });
+      if (pc.signalingState === 'stable') {
+        channel.sdpNegotiationStatus = 'stable';
+        if (channel.pendingNegotiation && !channel.makingOffer) {
+          void this.trySendOffer(channel);
         }
-      } catch {
-        // Ignore transient negotiation errors during teardown
-      } finally {
-        channel.makingOffer = false;
       }
     };
 
@@ -178,6 +295,14 @@ export class PeerConnectionManager {
           usernameFragment: candidate.usernameFragment ?? null,
         },
       });
+    };
+
+    pc.onicecandidateerror = (event) => {
+      if (this.channels.get(purpose) !== channel) return;
+      channel.iceCandidateErrorCount += 1;
+      const errCode = event.errorCode ?? 0;
+      const errText = event.errorText || 'ICE candidate error';
+      channel.lastIceCandidateError = `${errCode}: ${errText}`.slice(0, 120);
     };
 
     pc.ontrack = ({ track, streams }) => {
@@ -204,15 +329,23 @@ export class PeerConnectionManager {
     pc.onconnectionstatechange = () => {
       if (this.channels.get(purpose) !== channel) return;
       this.callbacks.onConnectionStateChange(purpose, pc.connectionState);
-      if (pc.connectionState === 'failed') {
-        void this.restartIce(purpose);
+      if (pc.connectionState === 'connected') {
+        channel.iceRestartAttempts = 0;
+      } else if (pc.connectionState === 'failed') {
+        void this.maybeAutoRestartIce(channel);
       }
     };
 
     pc.oniceconnectionstatechange = () => {
       if (this.channels.get(purpose) !== channel) return;
-      if (pc.iceConnectionState === 'failed') {
-        void this.restartIce(purpose);
+      this.callbacks.onIceConnectionStateChange?.(purpose, pc.iceConnectionState);
+      if (
+        pc.iceConnectionState === 'connected' ||
+        pc.iceConnectionState === 'completed'
+      ) {
+        channel.iceRestartAttempts = 0;
+      } else if (pc.iceConnectionState === 'failed') {
+        void this.maybeAutoRestartIce(channel);
       }
     };
 
@@ -223,6 +356,23 @@ export class PeerConnectionManager {
     }
 
     return pc;
+  }
+
+  private async maybeAutoRestartIce(channel: ManagedChannel): Promise<void> {
+    if (this.channels.get(channel.purpose) !== channel) return;
+    const now = Date.now();
+    if (channel.iceRestartAttempts >= MAX_AUTO_ICE_RESTARTS) {
+      return;
+    }
+    if (now - channel.lastIceRestartAtMs < ICE_RESTART_COOLDOWN_MS) {
+      return;
+    }
+    channel.iceRestartAttempts += 1;
+    channel.lastIceRestartAtMs = now;
+    if (this.callbacks.onNeedFreshIceServers) {
+      await this.callbacks.onNeedFreshIceServers().catch(() => undefined);
+    }
+    await this.restartIce(channel.purpose, true);
   }
 
   async attachLocalStream(purpose: WebRtcPurpose, stream: MediaStream): Promise<void> {
@@ -261,11 +411,33 @@ export class PeerConnectionManager {
       return;
     }
 
-    if (track) {
-      const targetStream = stream ?? new MediaStream([track]);
-      const sender = channel.pc.addTrack(track, targetStream);
-      channel.sendersByKind.set(kind, sender);
+    if (!track) return;
+
+    // Reuse an existing recvonly/inactive transceiver for this media kind if present
+    const reusable = channel.pc
+      .getTransceivers()
+      .find(
+        (t) =>
+          t.sender.track === null &&
+          (t.receiver.track?.kind === kind || t.mid !== null) &&
+          t.receiver.track?.kind === kind,
+      );
+
+    if (reusable) {
+      reusable.direction = 'sendrecv';
+      await reusable.sender.replaceTrack(track);
+      channel.sendersByKind.set(kind, reusable.sender);
+      if (channel.pc.signalingState === 'stable') {
+        void this.trySendOffer(channel);
+      } else {
+        channel.pendingNegotiation = true;
+      }
+      return;
     }
+
+    const targetStream = stream ?? new MediaStream([track]);
+    const sender = channel.pc.addTrack(track, targetStream);
+    channel.sendersByKind.set(kind, sender);
   }
 
   async applyVideoEncodingPreset(
@@ -311,7 +483,6 @@ export class PeerConnectionManager {
 
     if (!channel || payload.peerGeneration > channel.peerGeneration) {
       if (payload.description.type === 'answer') {
-        // Stale or unexpected answer without active channel
         return;
       }
       await this.ensureChannel(
@@ -323,7 +494,6 @@ export class PeerConnectionManager {
     }
 
     if (!channel || payload.peerGeneration < channel.peerGeneration) {
-      // Reject stale signaling from old peer generation
       return;
     }
 
@@ -339,6 +509,7 @@ export class PeerConnectionManager {
     }
 
     try {
+      channel.sdpNegotiationStatus = 'negotiating';
       channel.isSettingRemoteAnswerPending = payload.description.type === 'answer';
       await pc.setRemoteDescription(payload.description);
       channel.isSettingRemoteAnswerPending = false;
@@ -368,8 +539,12 @@ export class PeerConnectionManager {
           });
         }
       }
+      if (pc.signalingState === 'stable') {
+        channel.sdpNegotiationStatus = 'stable';
+      }
     } catch {
       channel.isSettingRemoteAnswerPending = false;
+      channel.sdpNegotiationStatus = 'failed';
     }
   }
 
@@ -419,6 +594,7 @@ export class PeerConnectionManager {
       }
       if (!channel.makingOffer && channel.pc.signalingState === 'stable') {
         channel.makingOffer = true;
+        channel.sdpNegotiationStatus = 'negotiating';
         const offer = await channel.pc.createOffer({ iceRestart: true });
         await channel.pc.setLocalDescription(offer);
         if (channel.pc.localDescription && this.roomId) {
@@ -435,7 +611,7 @@ export class PeerConnectionManager {
         }
       }
     } catch {
-      // Ignore transient ICE restart errors
+      channel.sdpNegotiationStatus = 'failed';
     } finally {
       channel.makingOffer = false;
     }
@@ -470,7 +646,9 @@ export class PeerConnectionManager {
 
     this.channels.delete(purpose);
     channel.pc.onnegotiationneeded = null;
+    channel.pc.onsignalingstatechange = null;
     channel.pc.onicecandidate = null;
+    channel.pc.onicecandidateerror = null;
     channel.pc.ontrack = null;
     channel.pc.onconnectionstatechange = null;
     channel.pc.oniceconnectionstatechange = null;
@@ -487,6 +665,7 @@ export class PeerConnectionManager {
 
     this.callbacks.onRemoteStreamCleared(purpose);
     this.callbacks.onConnectionStateChange(purpose, 'closed');
+    this.callbacks.onIceConnectionStateChange?.(purpose, 'closed');
   }
 
   closeAll(): void {
@@ -510,6 +689,8 @@ export class PeerConnectionManager {
     let rttMs: number | null = null;
     let availableOutgoingBitrateKbps: number | null = null;
     let candidateType: string | null = null;
+    let localCandidateType: string | null = null;
+    let remoteCandidateType: string | null = null;
     let isRelayed: boolean | null = null;
     let localCandidateProtocol: string | null = null;
     let videoWidth: number | null = null;
@@ -558,10 +739,12 @@ export class PeerConnectionManager {
         }
         const local = localCandidates.get(stat.localCandidateId);
         const remote = remoteCandidates.get(stat.remoteCandidateId);
-        const type = local?.candidateType ?? remote?.candidateType ?? null;
+        localCandidateType = local?.candidateType ?? null;
+        remoteCandidateType = remote?.candidateType ?? null;
+        const type = localCandidateType ?? remoteCandidateType ?? null;
         if (type) {
           candidateType = type;
-          isRelayed = type === 'relay' || remote?.candidateType === 'relay';
+          isRelayed = localCandidateType === 'relay' || remoteCandidateType === 'relay';
         }
         if (local?.protocol) {
           localCandidateProtocol = local.protocol;
@@ -639,7 +822,10 @@ export class PeerConnectionManager {
     };
 
     const localVideoTrack = channel.sendersByKind.get('video')?.track ?? null;
+    const localAudioTrack = channel.sendersByKind.get('audio')?.track ?? null;
     const remoteVideoTrack = channel.remoteStream.getVideoTracks()[0] ?? null;
+    const remoteAudioTrack = channel.remoteStream.getAudioTracks()[0] ?? null;
+    const iceMeta = summarizeIceServers(this.iceServers);
 
     return {
       purpose,
@@ -647,11 +833,22 @@ export class PeerConnectionManager {
       iceConnectionState: channel.pc.iceConnectionState,
       iceGatheringState: channel.pc.iceGatheringState,
       signalingState: channel.pc.signalingState,
+      sdpNegotiationStatus: channel.sdpNegotiationStatus,
+      iceTransportPolicy: this.iceTransportPolicy,
+      hasStunServer: iceMeta.hasStunServer,
+      hasTurnServer: iceMeta.hasTurnServer,
       candidateType,
+      localCandidateType,
+      remoteCandidateType,
       isRelayed,
       localCandidateProtocol,
+      iceCandidateErrorCount: channel.iceCandidateErrorCount,
+      lastIceCandidateError: channel.lastIceCandidateError,
+      iceRestartAttempts: channel.iceRestartAttempts,
       localVideoTrackState: localVideoTrack ? localVideoTrack.readyState : 'none',
+      localAudioTrackState: localAudioTrack ? localAudioTrack.readyState : 'none',
       remoteVideoTrackState: remoteVideoTrack ? remoteVideoTrack.readyState : 'none',
+      remoteAudioTrackState: remoteAudioTrack ? remoteAudioTrack.readyState : 'none',
       rttMs,
       sendBitrateKbps,
       receiveBitrateKbps,

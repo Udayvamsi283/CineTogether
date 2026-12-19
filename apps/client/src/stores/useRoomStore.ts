@@ -3,6 +3,7 @@ import type {
   IceServerConfig,
   ParticipantPublic,
   RoomSnapshot,
+  TurnProviderKind,
 } from '@cinetogether/shared';
 
 const SESSION_STORAGE_KEY = 'cinetogether.session.v1';
@@ -53,6 +54,9 @@ interface RoomState {
   sessionToken: string | null;
   inviteToken: string | null;
   iceServers: IceServerConfig[];
+  turnConfigured: boolean;
+  turnProvider: TurnProviderKind;
+  iceWarning: string | null;
   snapshot: RoomSnapshot | null;
   roomError: string | null;
   expiredReason: string | null;
@@ -64,7 +68,16 @@ interface RoomState {
     sessionToken: string;
     inviteToken?: string;
     iceServers: IceServerConfig[];
+    turnConfigured?: boolean;
+    turnProvider?: TurnProviderKind;
+    iceWarning?: string;
     snapshot: RoomSnapshot;
+  }) => void;
+  setIceConfig: (params: {
+    iceServers: IceServerConfig[];
+    turnConfigured: boolean;
+    turnProvider: TurnProviderKind;
+    iceWarning?: string;
   }) => void;
   updateSnapshot: (snapshot: RoomSnapshot) => void;
   setInviteToken: (inviteToken: string) => void;
@@ -80,6 +93,9 @@ export const useRoomStore = create<RoomState>((set, get) => ({
   sessionToken: null,
   inviteToken: null,
   iceServers: [],
+  turnConfigured: false,
+  turnProvider: 'none',
+  iceWarning: null,
   snapshot: null,
   roomError: null,
   expiredReason: null,
@@ -92,6 +108,9 @@ export const useRoomStore = create<RoomState>((set, get) => ({
     sessionToken,
     inviteToken,
     iceServers,
+    turnConfigured,
+    turnProvider,
+    iceWarning,
     snapshot,
   }) => {
     const resolvedInvite = inviteToken ?? snapshot.inviteToken ?? get().inviteToken ?? undefined;
@@ -107,11 +126,22 @@ export const useRoomStore = create<RoomState>((set, get) => ({
       sessionToken,
       inviteToken: resolvedInvite ?? null,
       iceServers,
+      turnConfigured: Boolean(turnConfigured),
+      turnProvider: turnProvider ?? 'none',
+      iceWarning: iceWarning ?? null,
       snapshot,
       roomError: null,
       expiredReason: null,
     });
   },
+
+  setIceConfig: ({ iceServers, turnConfigured, turnProvider, iceWarning }) =>
+    set({
+      iceServers,
+      turnConfigured,
+      turnProvider,
+      iceWarning: iceWarning ?? null,
+    }),
 
   updateSnapshot: (snapshot) => {
     const currentInvite = get().inviteToken;
@@ -146,6 +176,9 @@ export const useRoomStore = create<RoomState>((set, get) => ({
       sessionToken: null,
       inviteToken: null,
       iceServers: [],
+      turnConfigured: false,
+      turnProvider: 'none',
+      iceWarning: null,
       snapshot: null,
       roomError: null,
       expiredReason: null,

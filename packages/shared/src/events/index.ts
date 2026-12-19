@@ -2,6 +2,7 @@ import type {
   AckResponse,
   ActiveStreamInfo,
   ChatMessage,
+  IceConfigurationPayload,
   ParticipantMediaState,
   ParticipantPublic,
   PlaybackState,
@@ -190,6 +191,10 @@ export interface ClientToServerEvents {
   'rtc:close': (
     payload: WebRtcControlPayload,
     ack?: (res: AckResponse) => void,
+  ) => void;
+
+  'rtc:refresh-ice': (
+    ack: (res: AckResponse<IceConfigurationPayload>) => void,
   ) => void;
 
   'participant:media-state': (

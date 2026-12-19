@@ -63,30 +63,67 @@ export const WebcamBubble: React.FC<WebcamBubbleProps> = ({
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
-    if (stream && cameraEnabled) {
+    if (!stream || !cameraEnabled) {
+      video.srcObject = null;
+      return;
+    }
+
+    const syncVideoElement = () => {
       if (video.srcObject !== stream) {
         video.srcObject = stream;
       }
       void video.play().catch(() => undefined);
-    } else {
-      video.srcObject = null;
-    }
+    };
+
+    const handleTrackChange = (ev: MediaStreamTrackEvent) => {
+      if (ev.track.kind === 'video') {
+        // Re-bind srcObject when a remote video track is added/removed on an existing MediaStream
+        video.srcObject = null;
+        video.srcObject = stream;
+        void video.play().catch(() => undefined);
+      }
+    };
+
+    syncVideoElement();
+    stream.addEventListener('addtrack', handleTrackChange);
+    stream.addEventListener('removetrack', handleTrackChange);
+    return () => {
+      stream.removeEventListener('addtrack', handleTrackChange);
+      stream.removeEventListener('removetrack', handleTrackChange);
+    };
   }, [stream, cameraEnabled]);
 
   // Remote voice audio plays via independent <audio> element (never muted on local preview)
   useEffect(() => {
     const audio = audioRef.current;
     if (isLocal || !audio) return;
-    if (stream) {
+    if (!stream) {
+      audio.srcObject = null;
+      return;
+    }
+
+    const syncAudioElement = () => {
       if (audio.srcObject !== stream) {
         audio.srcObject = stream;
       }
       audio.volume = participantMuted ? 0 : Math.max(0, Math.min(1, voiceVolume));
       audio.muted = participantMuted;
       void audio.play().catch(() => undefined);
-    } else {
-      audio.srcObject = null;
-    }
+    };
+
+    const handleTrackChange = (ev: MediaStreamTrackEvent) => {
+      if (ev.track.kind === 'audio') {
+        audio.srcObject = null;
+        audio.srcObject = stream;
+        syncAudioElement();
+      }
+    };
+
+    syncAudioElement();
+    stream.addEventListener('addtrack', handleTrackChange);
+    return () => {
+      stream.removeEventListener('addtrack', handleTrackChange);
+    };
   }, [isLocal, stream, voiceVolume, participantMuted]);
 
   const effectiveSize = minimized
