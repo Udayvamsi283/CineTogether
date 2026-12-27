@@ -1,0 +1,145 @@
+name: CineTogether Desktop Windows x64 Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish artifacts to a GitHub Release"
+        type: boolean
+        required: false
+        default: false
+      release_tag:
+        description: "Release tag if publishing manually (e.g. v2.0.0)"
+        type: string
+        required: false
+        default: "v2.0.0"
+  push:
+    tags:
+      - "v*"
+    branches:
+      - main
+    paths:
+      - "apps/desktop/**"
+      - "apps/client/**"
+      - "packages/**"
+      - "scripts/fetch-native-binaries.mjs"
+      - ".github/workflows/desktop-release.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-desktop:
+    name: Build & Package Windows x64 Desktop
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install workspace dependencies
+        run: npm ci
+
+      - name: Fetch and verify pinned native binaries (mpv + FFmpeg)
+        run: npm run desktop:fetch-binaries
+
+      - name: Run TypeScript, lint, and unit/desktop verification
+        run: |
+          npm run typecheck
+          npm run lint
+          npm run test:unit
+          npm run desktop:test
+
+      - name: Build web renderer and desktop main/preload bundles
+        run: npm run desktop:build
+
+      - name: Package NSIS installer and portable executable
+        id: pkg
+        shell: pwsh
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+        run: |
+          $hasCert = (-not [string]::IsNullOrWhiteSpace($env:CSC_LINK)) -and (-not [string]::IsNullOrWhiteSpace($env:CSC_KEY_PASSWORD))
+          if ($hasCert) {
+            Write-Output "signing_label=signed" >> $env:GITHUB_OUTPUT
+          } else {
+            $env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
+            Write-Output "signing_label=unsigned" >> $env:GITHUB_OUTPUT
+          }
+          npm run package --workspace=@cinetogether/desktop
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stage clearly labeled release artifacts & SHA-256 checksums
+        id: stage
+        shell: pwsh
+        run: |
+          $signingLabel = "${{ steps.pkg.outputs.signing_label }}"
+          $releaseDir = "apps/desktop/release"
+          $outDir = "apps/desktop/release-artifacts"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          $setupSrc = Get-ChildItem $releaseDir -Filter "*-setup.exe" | Select-Object -First 1
+          $portableSrc = Get-ChildItem $releaseDir -Filter "*-portable.exe" | Select-Object -First 1
+          if (-not $setupSrc -or -not $portableSrc) {
+            throw "Expected NSIS setup and portable executables were not produced in $releaseDir."
+          }
+
+          if ($signingLabel -eq "signed") {
+            $setupDestName = $setupSrc.Name
+            $portableDestName = $portableSrc.Name
+          } else {
+            $setupDestName = $setupSrc.Name -replace '-setup\.exe$', '-unsigned-setup.exe'
+            $portableDestName = $portableSrc.Name -replace '-portable\.exe$', '-unsigned-portable.exe'
+          }
+
+          Copy-Item $setupSrc.FullName (Join-Path $outDir $setupDestName)
+          Copy-Item $portableSrc.FullName (Join-Path $outDir $portableDestName)
+          if (Test-Path "apps/desktop/vendor/win32-x64/THIRD_PARTY_NOTICES.txt") {
+            Copy-Item "apps/desktop/vendor/win32-x64/THIRD_PARTY_NOTICES.txt" (Join-Path $outDir "THIRD_PARTY_NOTICES.txt")
+          }
+
+          $checksumLines = @()
+          foreach ($file in (Get-ChildItem $outDir -File)) {
+            $hash = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLower()
+            $checksumLines += "$hash  $($file.Name)"
+          }
+          $checksumLines | Set-Content (Join-Path $outDir "SHA256SUMS.txt") -Encoding UTF8
+
+          $meta = @(
+            "CineTogether Desktop Windows x64 Build Metadata"
+            "Signing Status: $signingLabel"
+            "Bundled Native Binaries: shinchiro mpv 20261210-git-afd386480c + Gyan FFmpeg/FFprobe 9.1"
+            "Note: Unsigned artifacts do not carry an Authenticode certificate and may be blocked on Windows 11 systems enforcing Smart App Control."
+          )
+          $meta | Set-Content (Join-Path $outDir "BUILD_STATUS.txt") -Encoding UTF8
+
+      - name: Upload Windows desktop workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: cinetogether-desktop-win-x64-${{ steps.pkg.outputs.signing_label }}
+          path: apps/desktop/release-artifacts/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release on tag or manual publish
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.release_tag }}
+          name: "CineTogether Desktop ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.release_tag }} (${{ steps.pkg.outputs.signing_label }})"
+          prerelease: ${{ steps.pkg.outputs.signing_label == 'unsigned' }}
+          files: apps/desktop/release-artifacts/*
+          body: |
+            Windows x64 Desktop release (**${{ steps.pkg.outputs.signing_label }}**).
+
+            - Bundled engines: `mpv` (`20261210-git-afd386480c`) and `FFmpeg` / `FFprobe` (`9.1`).
+            - Verify checksums against `SHA256SUMS.txt`.
+            - Configure Render backend URL inside **Settings -> Server & Desktop Engine** (`https://<your-service>.onrender.com`).
+            - **Note for unsigned builds**: Windows 11 systems with **Smart App Control** set to Enforced will block unsigned binaries unless signed with an OV/EV Authenticode certificate (`CSC_LINK` + `CSC_KEY_PASSWORD` secrets).

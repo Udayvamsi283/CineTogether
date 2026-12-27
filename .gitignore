@@ -34,5 +34,6 @@ Thumbs.db
 # Desktop binaries, synced renderer builds & packaged installers (fetched/built locally, never committed)
 apps/desktop/vendor/
 apps/desktop/release/
+apps/desktop/release-artifacts/
 apps/desktop/out/
 apps/desktop/renderer-dist/

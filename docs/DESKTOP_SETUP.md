@@ -46,10 +46,16 @@ npm run desktop:package
 ```
 
 `electron-builder` targets (`apps/desktop/electron-builder.yml`):
-- **NSIS installer (`x64`)**: `CineTogether-2.0.0-win-x64-nsis.exe`
-- **Portable executable (`x64`)**: `CineTogether-2.0.0-win-x64-portable.exe`
+- **NSIS installer (`x64`)**: `CineTogether-2.0.0-win-x64-setup.exe` (labeled `CineTogether-2.0.0-win-x64-unsigned-setup.exe` when built without a code-signing certificate)
+- **Portable executable (`x64`)**: `CineTogether-2.0.0-win-x64-portable.exe` (labeled `CineTogether-2.0.0-win-x64-unsigned-portable.exe` when unsigned)
 
-Both include `apps/desktop/vendor/win32-x64/*` under `resources/bin/`.
+Both include `apps/desktop/vendor/win32-x64/*` under `resources/bin/` alongside `SHA256SUMS.txt` and `THIRD_PARTY_NOTICES.txt`.
+
+### GitHub Actions Release Workflow (`.github/workflows/desktop-release.yml`)
+- Runs on `windows-latest` (`x64`), executes `desktop:fetch-binaries`, typecheck, lint, unit & desktop tests, builds the client/desktop, and packages both NSIS and portable installers cleanly outside local Smart App Control restrictions.
+- **Unsigned vs Signed Artifacts**:
+  - Without signing secrets, workflow artifacts are uploaded as `cinetogether-desktop-win-x64-unsigned` (`*-unsigned-setup.exe`, `*-unsigned-portable.exe`) and tag releases are marked `prerelease: true`.
+  - When repository secrets `CSC_LINK` (base64 `.pfx`/PKCS#12 cert) and `CSC_KEY_PASSWORD` are configured in GitHub, `electron-builder` signs binaries and outputs `cinetogether-desktop-win-x64-signed`.
 
 ### Optional Download Banner Link on Web HomePage
 The web HomePage displays a **CineTogether Desktop for Windows** card. Configure `VITE_DESKTOP_DOWNLOAD_URL` before building `apps/client` if hosting installers on GitHub Releases:
