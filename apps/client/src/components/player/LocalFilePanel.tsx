@@ -17,6 +17,7 @@ import {
   selectRemoteParticipant,
   useRoomStore,
 } from '@/stores/useRoomStore';
+import { LocalCompatibilityAssistant } from './LocalCompatibilityAssistant';
 
 function formatBytes(bytes: number): string {
   if (bytes <= 0) return '0 B';
@@ -45,6 +46,8 @@ function formatReadiness(readiness: string): { label: string; tone: string } {
       return { label: 'Ready', tone: 'text-emerald-300 bg-emerald-500/15 border-emerald-500/30' };
     case 'reading_metadata':
       return { label: 'Reading metadata...', tone: 'text-sky-300 bg-sky-500/15 border-sky-500/30' };
+    case 'checking_compatibility':
+      return { label: 'Testing playback...', tone: 'text-sky-300 bg-sky-500/15 border-sky-500/30' };
     case 'verifying_file':
       return { label: 'Verifying...', tone: 'text-violet-300 bg-violet-500/15 border-violet-500/30' };
     case 'buffering':
@@ -89,7 +92,40 @@ export const LocalFilePanel: React.FC<{
   const canStart =
     Boolean(localObjectUrl) &&
     allReady &&
+    localMetadata?.videoDecodable === true &&
     (!isMismatch || snapshot.mismatchConfirmedByHost);
+
+  const probeStatus = localMetadata?.probeStatus ?? (playbackError ? 'error' : 'ready');
+  const resolutionBadge = (() => {
+    if (!localMetadata) return 'N/A';
+    if (localMetadata.width > 0 && localMetadata.height > 0) {
+      return `${localMetadata.width}×${localMetadata.height}`;
+    }
+    if (probeStatus === 'reading_metadata' || probeStatus === 'testing_playback') {
+      return 'Probing...';
+    }
+    if (probeStatus === 'timeout') return 'Timed out';
+    if (probeStatus === 'unsupported' || probeStatus === 'error') return 'Incompatible';
+    return 'Unknown';
+  })();
+
+  const codecSummary = (() => {
+    if (!localMetadata) return 'Unknown';
+    if (probeStatus === 'reading_metadata') return 'Reading container headers...';
+    if (probeStatus === 'testing_playback') return 'Testing browser decoder...';
+    if (probeStatus === 'partial') {
+      return `${localMetadata.videoCodec ?? 'Video'} decodable · ${localMetadata.audioCodec ?? 'Audio'} unsupported`;
+    }
+    if (probeStatus === 'ready') {
+      return `${localMetadata.videoCodec ?? 'Video'}${
+        localMetadata.audioCodec ? ` + ${localMetadata.audioCodec}` : ''
+      } · Decodable locally`;
+    }
+    if (probeStatus === 'timeout') return 'Probe timed out';
+    return localMetadata.videoCodec
+      ? `${localMetadata.videoCodec}${localMetadata.bitDepth ? ` (${localMetadata.bitDepth}-bit)` : ''} · Unsupported by browser`
+      : 'Playback unsupported by browser';
+  })();
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -143,22 +179,24 @@ export const LocalFilePanel: React.FC<{
               {localMetadata.fileName}
             </span>
             <span className="rounded-md bg-white/8 px-2 py-0.5 text-[11px] font-medium text-violet-300">
-              {localMetadata.width > 0
-                ? `${localMetadata.width}×${localMetadata.height}`
-                : 'Probing...'}
+              {resolutionBadge}
             </span>
           </div>
           <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-zinc-400">
             <span>Size: {formatBytes(localMetadata.fileSize)}</span>
             <span>Duration: {formatDuration(localMetadata.duration)}</span>
-            <span>
-              Codec:{' '}
-              {localMetadata.codecCompatible ? 'Decodable locally' : 'Compatibility warning'}
-            </span>
+            {localMetadata.container && localMetadata.container !== 'unknown' && (
+              <span>Container: {localMetadata.container.toUpperCase()}</span>
+            )}
+            <span>Codec: {codecSummary}</span>
           </div>
-          {localMetadata.compatibilityNote && (
+          {localMetadata.compatibilityNote && !playbackError && (
             <p className="mt-2 text-[11px] text-amber-300">{localMetadata.compatibilityNote}</p>
           )}
+          <LocalCompatibilityAssistant
+            onChooseAnotherMovie={() => fileInputRef.current?.click()}
+            onRetryProbe={() => void roomController.retryLocalMovieProbe()}
+          />
         </div>
       ) : (
         <div className="mt-4 rounded-xl border border-dashed border-white/15 bg-[#0b0b12]/70 p-4 text-center text-xs text-zinc-400">
@@ -319,12 +357,12 @@ export const LocalFilePanel: React.FC<{
         )}
       </div>
 
-      {(playbackError || actionError) && (
+      {actionError && !playbackError && (
         <div
           role="alert"
           className="mt-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200"
         >
-          {playbackError || actionError}
+          {actionError}
         </div>
       )}
     </div>

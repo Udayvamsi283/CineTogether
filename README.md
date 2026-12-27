@@ -101,10 +101,13 @@ See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for detailed instructions covering:
 
 ---
 
-## Browser Compatibility & Limitations
+## Browser Compatibility & Media Format Support
 
 - **Primary target**: Desktop Google Chrome and Microsoft Edge on Windows.
-- **Codecs**: Browsers natively decode MP4 (`H.264 + AAC`) and WebM (`VP9 + Opus`). MKV files with HEVC/Dolby AC3/DTS audio may fail to play or have silent audio depending on OS/browser codecs.
+- **Tiered Media Compatibility (Modes A & B)**:
+  - **Broadly supported natively**: MP4 (`8-bit H.264 + AAC`) and WebM (`VP8/VP9 + Opus`).
+  - **MKV containers**: Inspected in bounded file slices (`mediaInspector.ts`) without uploading or buffering multi-GB files. MKVs containing browser-decodable video (e.g. `8-bit H.264` or `VP9`) and `AAC`/`Opus` audio play natively; MKVs with **10-bit HEVC**, **H.264 Hi10P**, or **Dolby/DTS audio (`AC-3`, `E-AC-3`, `TrueHD`, `DTS`)** show exact stream diagnostics and local FFmpeg conversion commands in the **Compatibility Assistant** (`Tier 2` lossless remux, `Tier 3` audio-only AAC conversion, `Tier 4` H.264+AAC transcode) or **Mode C Screen Sharing**.
+  - **External subtitles**: Load local `.vtt` or `.srt` files directly via the player **CC** button. Embedded ASS/PGS subtitle tracks and multi-track `audioTracks` depend on browser decoder exposure.
 - **No persistence across server restarts**: Rooms, chat history, and sessions live in server memory only.
 - **Browser refresh**: A tab refresh automatically resumes the room session via `sessionStorage`, but browsers revoke `File` handles on reload, so you will be prompted to reselect your local movie file.
 

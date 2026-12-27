@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type {
   LocalMediaMetadata,
+  MediaErrorCode,
   PlaybackState,
   ScheduledPlaybackAction,
 } from '@cinetogether/shared';
@@ -31,6 +32,8 @@ interface PlaybackStoreState {
   isLocallyBuffering: boolean;
   autoplayBlocked: boolean;
   playbackError: string | null;
+  playbackErrorCode: MediaErrorCode | null;
+  probeDurationMs: number | null;
   syncStatus: SyncHealthStatus;
   estimatedDriftMs: number | null;
   lastSyncUpdateAt: number | null;
@@ -51,6 +54,7 @@ interface PlaybackStoreState {
     objectUrl: string | null;
     metadata: LocalMediaMetadata | null;
   }) => void;
+  updateLocalMetadata: (metadata: LocalMediaMetadata) => void;
   setLocalHashes: (params: {
     quickHash?: string | null;
     fullHash?: string | null;
@@ -66,7 +70,8 @@ interface PlaybackStoreState {
     isBuffering?: boolean;
   }) => void;
   setAutoplayBlocked: (blocked: boolean) => void;
-  setPlaybackError: (error: string | null) => void;
+  setPlaybackError: (error: string | null, code?: MediaErrorCode | null) => void;
+  setProbeDurationMs: (ms: number | null) => void;
   setSyncMetrics: (params: {
     syncStatus: SyncHealthStatus;
     estimatedDriftMs: number | null;
@@ -96,6 +101,8 @@ export const usePlaybackStore = create<PlaybackStoreState>((set, get) => ({
   isLocallyBuffering: false,
   autoplayBlocked: false,
   playbackError: null,
+  playbackErrorCode: null,
+  probeDurationMs: null,
   syncStatus: 'waiting',
   estimatedDriftMs: null,
   lastSyncUpdateAt: null,
@@ -125,9 +132,17 @@ export const usePlaybackStore = create<PlaybackStoreState>((set, get) => ({
       localCurrentTime: 0,
       localDuration: metadata?.duration ?? 0,
       playbackError: null,
+      playbackErrorCode: null,
+      probeDurationMs: null,
       autoplayBlocked: false,
     });
   },
+
+  updateLocalMetadata: (metadata) =>
+    set((s) => ({
+      localMetadata: metadata,
+      localDuration: metadata.duration > 0 ? metadata.duration : s.localDuration,
+    })),
 
   setLocalHashes: ({ quickHash, fullHash, progress, isHashing, paused }) =>
     set((s) => ({
@@ -149,7 +164,9 @@ export const usePlaybackStore = create<PlaybackStoreState>((set, get) => ({
     })),
 
   setAutoplayBlocked: (autoplayBlocked) => set({ autoplayBlocked }),
-  setPlaybackError: (playbackError) => set({ playbackError }),
+  setPlaybackError: (playbackError, playbackErrorCode = null) =>
+    set({ playbackError, playbackErrorCode }),
+  setProbeDurationMs: (probeDurationMs) => set({ probeDurationMs }),
 
   setSyncMetrics: ({ syncStatus, estimatedDriftMs, lastSyncUpdateAt }) =>
     set((s) => ({
@@ -190,6 +207,8 @@ export const usePlaybackStore = create<PlaybackStoreState>((set, get) => ({
       isLocallyBuffering: false,
       autoplayBlocked: false,
       playbackError: null,
+      playbackErrorCode: null,
+      probeDurationMs: null,
       subtitles: [],
       activeSubtitleId: null,
       scheduledAction: null,

@@ -22,6 +22,49 @@ export type StreamingQualityPreset = 'auto' | '720p' | '1080p' | '1440p' | '4k';
 
 export type WebRtcPurpose = 'communication' | 'media';
 
+export type MediaProbeStatus =
+  | 'idle'
+  | 'reading_metadata'
+  | 'testing_playback'
+  | 'ready'
+  | 'partial'
+  | 'unsupported'
+  | 'timeout'
+  | 'error'
+  | 'cancelled';
+
+export type MediaErrorCode =
+  | 'MEDIA_METADATA_TIMEOUT'
+  | 'MEDIA_PROBE_CANCELLED'
+  | 'MEDIA_CONTAINER_UNSUPPORTED'
+  | 'MEDIA_VIDEO_DECODE_FAILED'
+  | 'MEDIA_AUDIO_DECODE_FAILED'
+  | 'MEDIA_SOURCE_UNSUPPORTED'
+  | 'MEDIA_AUTOPLAY_BLOCKED'
+  | 'MEDIA_SOURCE_REPLACED'
+  | 'MEDIA_CAPTURE_UNSUPPORTED'
+  | 'MEDIA_CAPTURE_TRACK_TIMEOUT'
+  | 'MEDIA_WEBRTC_NEGOTIATION_FAILED'
+  | 'MEDIA_REMOTE_DECODE_FAILED';
+
+export interface MediaAudioTrackInfo {
+  index: number;
+  codec: string;
+  rawCodecId?: string;
+  language?: string;
+  label?: string;
+  channels?: number;
+  decodable?: boolean | 'unknown';
+}
+
+export interface MediaSubtitleTrackInfo {
+  index: number;
+  codec: string;
+  rawCodecId?: string;
+  language?: string;
+  label?: string;
+}
+
 export interface LocalMediaMetadata {
   fileName: string;
   fileSize: number;
@@ -31,6 +74,21 @@ export interface LocalMediaMetadata {
   height: number;
   codecCompatible: boolean;
   compatibilityNote?: string;
+  container?: string;
+  videoCodec?: string;
+  videoProfile?: string;
+  bitDepth?: number;
+  chromaFormat?: string;
+  frameRate?: number;
+  videoBitrateKbps?: number;
+  hdrFormat?: string;
+  audioCodec?: string;
+  audioTracks?: MediaAudioTrackInfo[];
+  subtitleTracks?: MediaSubtitleTrackInfo[];
+  videoDecodable?: boolean | 'unknown';
+  audioDecodable?: boolean | 'unknown';
+  probeStatus?: MediaProbeStatus;
+  errorCode?: MediaErrorCode;
 }
 
 export interface FileVerificationInfo {

@@ -141,6 +141,7 @@ export const DiagnosticsDrawer: React.FC = () => {
   const nativePlaybackTest = usePlaybackStore((s) => s.nativePlaybackTest);
   const setNativePlaybackTest = usePlaybackStore((s) => s.setNativePlaybackTest);
   const localMetadata = usePlaybackStore((s) => s.localMetadata);
+  const probeDurationMs = usePlaybackStore((s) => s.probeDurationMs);
 
   const snapshot = useRoomStore((s) => s.snapshot);
   const turnConfigured = useRoomStore((s) => s.turnConfigured);
@@ -197,9 +198,25 @@ export const DiagnosticsDrawer: React.FC = () => {
         ? {
             fileName: localMetadata.fileName,
             fileSize: localMetadata.fileSize,
+            mimeType: localMetadata.mimeType,
             duration: localMetadata.duration,
             width: localMetadata.width,
             height: localMetadata.height,
+            container: localMetadata.container,
+            videoCodec: localMetadata.videoCodec,
+            videoProfile: localMetadata.videoProfile,
+            bitDepth: localMetadata.bitDepth,
+            chromaFormat: localMetadata.chromaFormat,
+            frameRate: localMetadata.frameRate,
+            hdrFormat: localMetadata.hdrFormat,
+            audioCodec: localMetadata.audioCodec,
+            videoDecodable: localMetadata.videoDecodable,
+            audioDecodable: localMetadata.audioDecodable,
+            probeStatus: localMetadata.probeStatus,
+            errorCode: localMetadata.errorCode,
+            probeDurationMs,
+            audioTrackCount: localMetadata.audioTracks?.length ?? 0,
+            subtitleTrackCount: localMetadata.subtitleTracks?.length ?? 0,
           }
         : null,
     });

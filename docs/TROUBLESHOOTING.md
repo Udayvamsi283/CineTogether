@@ -2,13 +2,44 @@
 
 ## Playback & Synchronization
 
-### "Movie won't play or has no sound"
-- **Cause**: The local file uses a codec the browser cannot decode (common in `.mkv` files with HEVC/H.265 video or AC3/DTS/TrueHD audio).
-- **Fix**: Remux or convert to **MP4 (H.264 video + AAC audio)**, or use **Mode C (Screen Share)** from a desktop player window if audio/video captures cleanly.
+### "Movie won't play, shows decode error, or has no sound"
+- **Why this happens**: Media compatibility depends on the **video codec/profile/bit depth** and **audio codec** inside the file container — not the `.mkv` extension or filename tags alone.
+  - Browsers decode **MP4 / WebM / H.264 / VP8 / VP9 / AAC / Opus** broadly.
+  - Some `.mkv` files work natively if their internal video is **8-bit H.264/VP9** with **AAC/Opus/MP3** audio.
+  - **10-bit HEVC (`Main 10`)**, **10-bit H.264 (`Hi10P`)**, or **Dolby/DTS audio (`AC-3`, `E-AC-3`, `TrueHD`, `DTS`)** often lack decoder support in standard Chrome on Windows.
+- **How CineTogether handles this**:
+  1. **Native probe first**: CineTogether inspects container/codec headers in bounded file slices (`mediaInspector.ts`) and tests real browser decoding without uploading the movie.
+  2. **Audio vs Video separation**: If video decodes cleanly (`width > 0`) while audio is AC-3/DTS/TrueHD, CineTogether flags it as **Partially compatible (Audio unsupported)** rather than claiming `"No decodable video track found"`.
+  3. **Local Movie Compatibility Assistant**: Automatically surfaces when an error or partial state occurs, with **Retry**, **Test Native Playback**, **View Media Information**, **Use Screen Sharing**, and **Copy Local Conversion Command** (runs locally with FFmpeg — never uploads to Render).
+
+### Practical Local Conversion Workflow (FFmpeg on Windows)
+Original movie files are never modified or uploaded. Install FFmpeg locally and pick the lightest tier:
+
+1. **Inspect actual streams first**:
+   ```powershell
+   ffprobe -v error -show_format -show_streams -of json "movie.mkv"
+   ```
+2. **Tier 2 — Lossless remux** (if video is already 8-bit H.264 and audio is AAC/Opus/MP3):
+   ```powershell
+   ffmpeg -i "movie.mkv" -map 0:v:0 -map 0:a:0? -c copy -movflags +faststart "movie.cinetogether.mp4"
+   ```
+3. **Tier 3 — Audio-only conversion** (video plays silently due to AC-3/DTS/TrueHD; 0% video quality loss):
+   ```powershell
+   ffmpeg -i "movie.mkv" -map 0:v:0 -map 0:a:0? -c:v copy -c:a aac -ac 2 -b:a 256k -movflags +faststart "movie.cinetogether.mp4"
+   ```
+4. **Tier 4 — Full compatibility transcode** (only when video codec/profile/10-bit cannot be decoded):
+   ```powershell
+   ffmpeg -i "movie.mkv" -map 0:v:0 -map 0:a:0? -c:v libx264 -preset fast -crf 18 -pix_fmt yuv420p -c:a aac -ac 2 -b:a 256k -movflags +faststart "movie.cinetogether.mp4"
+   ```
+   *(For 10-bit HDR PQ/HLG sources, use the tone-mapped command generated in the **Local Movie Compatibility Assistant** so SDR colors do not appear washed out.)*
+
+### Dual-Audio & Embedded Subtitle Limitations
+- **Audio tracks**: Standard Chrome exposes only the primary audio track for local `<video>` playback unless experimental audio-track support is active. When CineTogether detects multiple audio tracks in an `.mp4`/`.mkv`, select the desired language track (`#1`, `#2`, ...) in the **Compatibility Assistant** so generated FFmpeg commands preserve the language you want (`-map 0:a:<index>`).
+- **Subtitles**: Browsers natively expose external **WebVTT (`.vtt`)** and **SubRip (`.srt`)** files loaded via **CC** in the player. Embedded MKV **ASS/SSA** styling and **PGS/VobSub** image-based subtitles are not exposed automatically by standard HTML5 `<video>`; extract or load an external `.srt`/`.vtt` alongside the movie.
 
 ### "Enable Playback" overlay appears
-- **Cause**: Browser autoplay policy blocked starting playback with audio before user interaction.
-- **Fix**: Click **Enable Playback** on the overlay (or anywhere on the page) to grant the browser playback gesture.
+- **Cause**: Browser autoplay policy blocked starting playback (or starting `captureStream()` in Mode B) before user interaction.
+- **Fix**: Click **Enable Playback** / **Enable Movie Audio / Playback** on the overlay.
 
 ### Files flagged as "File Mismatch Detected"
 - **Cause**: File size, duration (>1.5s difference), or sampled SHA-256 fingerprint differs between you and your friend (e.g., different rip, director's cut, or trimmed intro).

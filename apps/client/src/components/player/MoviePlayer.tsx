@@ -87,6 +87,9 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
   const [controlsVisible, setControlsVisible] = useState(true);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [domAudioTracks, setDomAudioTracks] = useState<
+    Array<{ id: string; label: string; language: string; enabled: boolean }>
+  >([]);
 
   // Narrow selectors to avoid unnecessary re-renders on unrelated room/chat/diagnostics updates
   const viewingMode = useRoomStore((s) => s.snapshot?.viewingMode ?? 'idle');
@@ -255,6 +258,68 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
       void video.play().catch(() => undefined);
     }
   }, [videoRef, viewingMode, localObjectUrl, isStreamReceiver, isScreenShareSharer]);
+
+  // Inspect browser-exposed AudioTrackList (when supported by Edge/Chrome flags) without resetting video src
+  useEffect(() => {
+    const video = videoRef.current as
+      | (HTMLVideoElement & {
+          audioTracks?: {
+            length: number;
+            [index: number]: { id?: string; label?: string; language?: string; enabled: boolean };
+            addEventListener?: (t: string, cb: () => void) => void;
+            removeEventListener?: (t: string, cb: () => void) => void;
+          };
+        })
+      | null;
+    if (!video || !localObjectUrl || viewingMode !== 'synchronized_local') {
+      setDomAudioTracks([]);
+      return;
+    }
+
+    const syncTracks = () => {
+      const list = video.audioTracks;
+      if (!list || list.length === 0) {
+        setDomAudioTracks([]);
+        return;
+      }
+      const next: Array<{ id: string; label: string; language: string; enabled: boolean }> = [];
+      for (let i = 0; i < list.length; i += 1) {
+        const tr = list[i]!;
+        next.push({
+          id: tr.id || String(i),
+          label: tr.label || `Track ${i + 1}`,
+          language: tr.language || 'und',
+          enabled: Boolean(tr.enabled),
+        });
+      }
+      setDomAudioTracks(next);
+    };
+
+    syncTracks();
+    video.addEventListener('loadedmetadata', syncTracks);
+    video.audioTracks?.addEventListener?.('addtrack', syncTracks);
+    video.audioTracks?.addEventListener?.('change', syncTracks);
+    return () => {
+      video.removeEventListener('loadedmetadata', syncTracks);
+      video.audioTracks?.removeEventListener?.('addtrack', syncTracks);
+      video.audioTracks?.removeEventListener?.('change', syncTracks);
+    };
+  }, [videoRef, localObjectUrl, viewingMode]);
+
+  const handleSelectDomAudioTrack = (targetIdx: number) => {
+    const video = videoRef.current as
+      | (HTMLVideoElement & {
+          audioTracks?: { length: number; [index: number]: { enabled: boolean } };
+        })
+      | null;
+    if (!video?.audioTracks) return;
+    for (let i = 0; i < video.audioTracks.length; i += 1) {
+      video.audioTracks[i]!.enabled = i === targetIdx;
+    }
+    setDomAudioTracks((prev) =>
+      prev.map((t, idx) => ({ ...t, enabled: idx === targetIdx })),
+    );
+  };
 
   // Auto-hide controls after inactivity while playing
   const pokeControls = () => {
@@ -543,8 +608,11 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
         </div>
       )}
 
-      {/* Compact floating file info / mismatch badge when video is loaded & paused */}
-      {hasVideoSource && viewingMode === 'synchronized_local' && !isLocallyPlaying && (
+      {/* Compact floating file info / mismatch badge when video is loaded & paused (hidden in Native Test so raw controls remain unobstructed) */}
+      {hasVideoSource &&
+        viewingMode === 'synchronized_local' &&
+        !isLocallyPlaying &&
+        !nativePlaybackTest && (
         <div className="absolute left-4 right-4 top-3 z-20">
           <LocalFilePanel
             onStartMovie={() => void handlePlayPause()}
@@ -564,8 +632,18 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
 
       {/* Native Playback Test banner when enabled */}
       {hasVideoSource && nativePlaybackTest && viewingMode === 'synchronized_local' && (
-        <div className="pointer-events-none absolute left-4 top-4 z-30 rounded-full border border-sky-500/40 bg-sky-950/85 px-3 py-1 text-[11px] font-medium text-sky-200 backdrop-blur-md">
-          Native Test (Sync Off) — Using raw HTMLVideoElement controls
+        <div className="absolute left-4 top-4 z-30 flex items-center gap-2 rounded-full border border-sky-500/40 bg-sky-950/90 px-3 py-1 text-[11px] font-medium text-sky-200 backdrop-blur-md">
+          <span>Native Test (Sync Off) — Using raw HTMLVideoElement controls</span>
+          <button
+            type="button"
+            onClick={() => {
+              usePlaybackStore.getState().setNativePlaybackTest(false);
+              roomController.resumeFileHashingIfPaused();
+            }}
+            className="rounded-full bg-sky-500/30 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-sky-500/50"
+          >
+            Exit Test
+          </button>
         </div>
       )}
 
@@ -721,6 +799,24 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5">
+              {viewingMode === 'synchronized_local' && domAudioTracks.length > 1 && (
+                <select
+                  aria-label="Audio language track"
+                  value={Math.max(
+                    0,
+                    domAudioTracks.findIndex((t) => t.enabled),
+                  )}
+                  onChange={(e) => handleSelectDomAudioTrack(Number(e.target.value))}
+                  className="rounded-lg border border-white/10 bg-black/60 px-2 py-1 text-[11px] text-zinc-200"
+                >
+                  {domAudioTracks.map((tr, idx) => (
+                    <option key={tr.id} value={idx}>
+                      Audio: {tr.language.toUpperCase()} ({tr.label})
+                    </option>
+                  ))}
+                </select>
+              )}
+
               {viewingMode === 'synchronized_local' && canControlPlayback && (
                 <select
                   aria-label="Playback speed"

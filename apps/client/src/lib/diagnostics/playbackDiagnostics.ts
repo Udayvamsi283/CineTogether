@@ -19,6 +19,11 @@ export type PlaybackDiagnosticEventType =
   | 'source_change'
   | 'video_mount'
   | 'video_unmount'
+  | 'probe_start'
+  | 'probe_complete'
+  | 'probe_error'
+  | 'capture_start'
+  | 'capture_complete'
   | 'incoming_state'
   | 'outgoing_command'
   | 'scheduled_action'
@@ -116,7 +121,10 @@ class PlaybackDiagnosticsLogger {
           : null,
       revision: params.revision ?? null,
       mediaGeneration: params.mediaGeneration ?? null,
-      currentTime: video ? Number(video.currentTime.toFixed(3)) : null,
+      currentTime:
+        video && Number.isFinite(video.currentTime)
+          ? Number(video.currentTime.toFixed(3))
+          : null,
       expectedPosition:
         params.expectedPosition !== undefined && params.expectedPosition !== null
           ? Number(params.expectedPosition.toFixed(3))
@@ -125,9 +133,12 @@ class PlaybackDiagnosticsLogger {
         params.driftMs !== undefined && params.driftMs !== null
           ? Math.round(params.driftMs)
           : null,
-      playbackRate: video ? Number(video.playbackRate.toFixed(3)) : null,
-      paused: video ? video.paused : null,
-      seeking: video ? video.seeking : null,
+      playbackRate:
+        video && Number.isFinite(video.playbackRate)
+          ? Number(video.playbackRate.toFixed(3))
+          : null,
+      paused: video ? Boolean(video.paused) : null,
+      seeking: video ? Boolean(video.seeking) : null,
       readyState: video ? video.readyState : null,
       networkState: video ? video.networkState : null,
       bufferedRanges: readBufferedRanges(video),
@@ -190,9 +201,25 @@ class PlaybackDiagnosticsLogger {
     fileMetadata: {
       fileName: string;
       fileSize: number;
+      mimeType?: string;
       duration: number;
       width: number;
       height: number;
+      container?: string;
+      videoCodec?: string;
+      videoProfile?: string;
+      bitDepth?: number;
+      chromaFormat?: string;
+      frameRate?: number;
+      hdrFormat?: string;
+      audioCodec?: string;
+      videoDecodable?: boolean | 'unknown';
+      audioDecodable?: boolean | 'unknown';
+      probeStatus?: string;
+      errorCode?: string;
+      probeDurationMs?: number | null;
+      audioTrackCount?: number;
+      subtitleTrackCount?: number;
     } | null;
   }): string {
     const summary = {

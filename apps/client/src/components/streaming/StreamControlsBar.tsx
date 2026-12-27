@@ -14,8 +14,10 @@ import { detectBrowserCapabilities } from '@/lib/media/capability';
 import { roomController } from '@/services/roomController';
 import { useDiagnosticsStore } from '@/stores/useDiagnosticsStore';
 import { useMediaStore } from '@/stores/useMediaStore';
+import { usePlaybackStore } from '@/stores/usePlaybackStore';
 import { useRoomStore } from '@/stores/useRoomStore';
 import { useUiStore } from '@/stores/useUiStore';
+import { LocalCompatibilityAssistant } from '@/components/player/LocalCompatibilityAssistant';
 
 interface StreamControlsBarProps {
   videoRef: React.RefObject<HTMLVideoElement | null>;
@@ -33,6 +35,9 @@ export const StreamControlsBar: React.FC<StreamControlsBarProps> = ({ videoRef }
   const streamStage = useMediaStore((s) => s.streamStage);
   const mediaConnectionState = useMediaStore((s) => s.mediaConnectionState);
   const mediaStats = useDiagnosticsStore((s) => s.mediaStats);
+  const localFile = usePlaybackStore((s) => s.localFile);
+  const localMetadata = usePlaybackStore((s) => s.localMetadata);
+  const playbackError = usePlaybackStore((s) => s.playbackError);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showVlcHelp, setShowVlcHelp] = useState(false);
 
@@ -308,13 +313,34 @@ export const StreamControlsBar: React.FC<StreamControlsBarProps> = ({ videoRef }
         </div>
       )}
 
-      {errorMsg && (
+      {errorMsg && !playbackError && (
         <div
           role="alert"
           className="mt-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200"
         >
           {errorMsg}
         </div>
+      )}
+
+      {snapshot.viewingMode === 'local_stream' && localMetadata && (
+        <LocalCompatibilityAssistant
+          onChooseAnotherMovie={() => fileInputRef.current?.click()}
+          onRetryProbe={
+            localFile
+              ? () => {
+                  const v = videoRef.current;
+                  if (!v) return;
+                  void roomController
+                    .startLocalFileStream(v, localFile, preferredQuality)
+                    .catch((err) =>
+                      setErrorMsg(
+                        err instanceof Error ? err.message : 'Failed to retry local stream.',
+                      ),
+                    );
+                }
+              : undefined
+          }
+        />
       )}
     </div>
   );

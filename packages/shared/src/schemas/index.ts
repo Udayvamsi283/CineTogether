@@ -95,6 +95,51 @@ export const sourceChangeSchema = z.object({
   title: z.string().trim().min(1).max(ROOM_LIMITS.MAX_MEDIA_TITLE_LENGTH),
 });
 
+export const mediaProbeStatusSchema = z.enum([
+  'idle',
+  'reading_metadata',
+  'testing_playback',
+  'ready',
+  'partial',
+  'unsupported',
+  'timeout',
+  'error',
+  'cancelled',
+]);
+
+export const mediaErrorCodeSchema = z.enum([
+  'MEDIA_METADATA_TIMEOUT',
+  'MEDIA_PROBE_CANCELLED',
+  'MEDIA_CONTAINER_UNSUPPORTED',
+  'MEDIA_VIDEO_DECODE_FAILED',
+  'MEDIA_AUDIO_DECODE_FAILED',
+  'MEDIA_SOURCE_UNSUPPORTED',
+  'MEDIA_AUTOPLAY_BLOCKED',
+  'MEDIA_SOURCE_REPLACED',
+  'MEDIA_CAPTURE_UNSUPPORTED',
+  'MEDIA_CAPTURE_TRACK_TIMEOUT',
+  'MEDIA_WEBRTC_NEGOTIATION_FAILED',
+  'MEDIA_REMOTE_DECODE_FAILED',
+]);
+
+export const mediaAudioTrackInfoSchema = z.object({
+  index: z.number().int().nonnegative(),
+  codec: z.string().max(120),
+  rawCodecId: z.string().max(120).optional(),
+  language: z.string().max(32).optional(),
+  label: z.string().max(120).optional(),
+  channels: z.number().int().positive().max(64).optional(),
+  decodable: z.union([z.boolean(), z.literal('unknown')]).optional(),
+});
+
+export const mediaSubtitleTrackInfoSchema = z.object({
+  index: z.number().int().nonnegative(),
+  codec: z.string().max(120),
+  rawCodecId: z.string().max(120).optional(),
+  language: z.string().max(32).optional(),
+  label: z.string().max(120).optional(),
+});
+
 export const fileMetadataSchema = z.object({
   mediaGeneration: z.number().int().nonnegative(),
   metadata: z.object({
@@ -105,7 +150,22 @@ export const fileMetadataSchema = z.object({
     width: z.number().int().nonnegative(),
     height: z.number().int().nonnegative(),
     codecCompatible: z.boolean(),
-    compatibilityNote: z.string().max(300).optional(),
+    compatibilityNote: z.string().max(500).optional(),
+    container: z.string().max(64).optional(),
+    videoCodec: z.string().max(120).optional(),
+    videoProfile: z.string().max(120).optional(),
+    bitDepth: z.number().int().min(1).max(32).optional(),
+    chromaFormat: z.string().max(32).optional(),
+    frameRate: z.number().nonnegative().max(1000).optional(),
+    videoBitrateKbps: z.number().nonnegative().finite().optional(),
+    hdrFormat: z.string().max(64).optional(),
+    audioCodec: z.string().max(120).optional(),
+    audioTracks: z.array(mediaAudioTrackInfoSchema).max(32).optional(),
+    subtitleTracks: z.array(mediaSubtitleTrackInfoSchema).max(64).optional(),
+    videoDecodable: z.union([z.boolean(), z.literal('unknown')]).optional(),
+    audioDecodable: z.union([z.boolean(), z.literal('unknown')]).optional(),
+    probeStatus: mediaProbeStatusSchema.optional(),
+    errorCode: mediaErrorCodeSchema.optional(),
   }),
 });
 

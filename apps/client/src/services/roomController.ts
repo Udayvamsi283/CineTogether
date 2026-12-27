@@ -2,7 +2,6 @@ import {
   type AckResponse,
   type ChatMessage,
   type IceConfigurationPayload,
-  type LocalMediaMetadata,
   type PlaybackState,
   type RoomPermissions,
   type RoomSessionCredentials,
@@ -11,6 +10,11 @@ import {
   type ViewingMode,
 } from '@cinetogether/shared';
 import { checkVideoFileCompatibility } from '@/lib/media/capability';
+import {
+  captureLocalVideoElementStream,
+  LocalMediaError,
+  probeLocalMediaFile,
+} from '@/lib/media/localMediaLoader';
 import { playbackDiagnostics } from '@/lib/diagnostics/playbackDiagnostics';
 import {
   computeQuickFileFingerprint,
@@ -71,6 +75,8 @@ class RoomController {
     }
   >();
   private hashingPausedByPlayback = false;
+  private probeAbortController: AbortController | null = null;
+  private probeSequence = 0;
 
   private commStreamListeners = new Set<(stream: MediaStream | null) => void>();
   private mediaStreamListeners = new Set<(stream: MediaStream | null) => void>();
@@ -563,6 +569,14 @@ class RoomController {
     useMediaStore.getState().resetMediaStates();
   }
 
+  private cancelActiveMediaProbe(): void {
+    this.probeSequence += 1;
+    if (this.probeAbortController) {
+      this.probeAbortController.abort();
+      this.probeAbortController = null;
+    }
+  }
+
   cleanupAllResources(): void {
     if (this.clockSyncTimer !== null) {
       clearInterval(this.clockSyncTimer);
@@ -572,6 +586,7 @@ class RoomController {
       clearInterval(this.statsTimer);
       this.statsTimer = null;
     }
+    this.cancelActiveMediaProbe();
     this.cancelFileHashing();
     this.stopOutboundMediaStreamOnly();
     this.localMedia.dispose();
@@ -596,10 +611,12 @@ class RoomController {
   }
 
   private handleModeTransitionCleanup(newMode: ViewingMode): void {
+    this.cancelActiveMediaProbe();
     this.cancelFileHashing();
     this.stopOutboundMediaStreamOnly();
     this.peerManager.closeChannel('media', true);
     useMediaStore.getState().setMediaConnectionState('idle');
+    useMediaStore.getState().setMediaIceState('idle');
     useMediaStore.getState().setStreamStage('idle');
     useMediaStore.getState().setScreenShareAudioWarning(null);
     usePlaybackStore.getState().resetLocalMedia();
@@ -638,16 +655,34 @@ class RoomController {
 
   // ---------- Synchronized Local File Selection & 2-Stage Verification ----------
 
+  async retryLocalMovieProbe(): Promise<void> {
+    const file = usePlaybackStore.getState().localFile;
+    if (!file) return;
+    const existingUrl = usePlaybackStore.getState().localObjectUrl;
+    await this.runLocalMovieProbeAndVerify(file, existingUrl ?? URL.createObjectURL(file));
+  }
+
   async selectLocalMovieFile(file: File): Promise<void> {
+    const objectUrl = URL.createObjectURL(file);
+    await this.runLocalMovieProbeAndVerify(file, objectUrl);
+  }
+
+  private async runLocalMovieProbeAndVerify(
+    file: File,
+    objectUrl: string,
+  ): Promise<void> {
     const snap = useRoomStore.getState().snapshot;
     if (!snap) return;
 
+    this.cancelActiveMediaProbe();
     this.cancelFileHashing();
+
+    const myProbeSeq = this.probeSequence;
+    const controller = new AbortController();
+    this.probeAbortController = controller;
+
     const mediaGen = snap.mediaGeneration;
     const socket = getSocket();
-
-    // Create object URL directly from File without loading bytes into memory
-    const objectUrl = URL.createObjectURL(file);
     const compat = checkVideoFileCompatibility(file);
 
     usePlaybackStore.getState().setLocalMedia({
@@ -656,12 +691,15 @@ class RoomController {
       metadata: {
         fileName: file.name,
         fileSize: file.size,
-        mimeType: file.type || 'video/mp4',
+        mimeType: file.type || '',
         duration: 0,
         width: 0,
         height: 0,
         codecCompatible: compat.likelySupported,
         compatibilityNote: compat.note,
+        probeStatus: 'reading_metadata',
+        videoDecodable: 'unknown',
+        audioDecodable: 'unknown',
       },
     });
 
@@ -670,25 +708,39 @@ class RoomController {
       readiness: 'reading_metadata',
     });
 
-    // Probe duration and dimensions using a lightweight hidden video element
     try {
-      const probed = await this.probeVideoMetadata(objectUrl);
+      const probeResult = await probeLocalMediaFile({
+        file,
+        objectUrl,
+        signal: controller.signal,
+        mediaGeneration: mediaGen,
+        onProgress: (stage, partialMeta) => {
+          const latest = useRoomStore.getState().snapshot;
+          if (this.probeSequence !== myProbeSeq || !latest || latest.mediaGeneration !== mediaGen) {
+            return;
+          }
+          usePlaybackStore.getState().updateLocalMetadata(partialMeta);
+          socket.emit('media:readiness', {
+            mediaGeneration: mediaGen,
+            readiness: stage === 'testing_playback' ? 'checking_compatibility' : 'reading_metadata',
+          });
+        },
+      });
+
       const latestSnap = useRoomStore.getState().snapshot;
-      if (!latestSnap || latestSnap.mediaGeneration !== mediaGen) return;
+      if (this.probeSequence !== myProbeSeq || !latestSnap || latestSnap.mediaGeneration !== mediaGen) {
+        return;
+      }
 
-      const metadata: LocalMediaMetadata = {
-        fileName: file.name,
-        fileSize: file.size,
-        mimeType: file.type || 'video/mp4',
-        duration: probed.duration,
-        width: probed.width,
-        height: probed.height,
-        codecCompatible: true,
-        compatibilityNote: compat.note,
-      };
+      this.probeAbortController = null;
+      usePlaybackStore.getState().updateLocalMetadata(probeResult.metadata);
+      usePlaybackStore.getState().setProbeDurationMs(probeResult.probeDurationMs);
+      usePlaybackStore.getState().setPlaybackError(null, null);
 
-      usePlaybackStore.getState().setLocalMedia({ file, objectUrl, metadata });
-      socket.emit('media:file-metadata', { mediaGeneration: mediaGen, metadata });
+      socket.emit('media:file-metadata', {
+        mediaGeneration: mediaGen,
+        metadata: probeResult.metadata,
+      });
       socket.emit('media:readiness', {
         mediaGeneration: mediaGen,
         readiness: 'verifying_file',
@@ -697,8 +749,9 @@ class RoomController {
       // Stage 1: Check in-session hash cache first, else compute quick sampled fingerprint
       const cached = getCachedFileHashes(file);
       const quickHash = cached?.quickHash ?? (await computeQuickFileFingerprint(file));
-      const cachedFullHash = cached?.fullHash ?? null;
+      if (this.probeSequence !== myProbeSeq) return;
 
+      const cachedFullHash = cached?.fullHash ?? null;
       setCachedFileHashes(file, { quickHash, fullHash: cachedFullHash ?? undefined });
 
       usePlaybackStore.getState().setLocalHashes({
@@ -727,70 +780,35 @@ class RoomController {
         this.startBackgroundFullHash(file, mediaGen, quickHash);
       }
     } catch (err) {
+      if (this.probeSequence !== myProbeSeq) return;
+      this.probeAbortController = null;
+
+      if (err instanceof LocalMediaError && err.code === 'MEDIA_PROBE_CANCELLED') {
+        return;
+      }
+
+      const errorCode =
+        err instanceof LocalMediaError ? err.code : 'MEDIA_VIDEO_DECODE_FAILED';
       const message =
         err instanceof Error
           ? err.message
-          : 'This movie format or audio/video codec could not be decoded by your browser. MP4 (H.264 + AAC) is recommended.';
-      usePlaybackStore.getState().setPlaybackError(message);
+          : 'This movie format or codec could not be decoded by your browser. MP4 (H.264 + AAC) is recommended.';
+
+      if (err instanceof LocalMediaError && err.metadata) {
+        usePlaybackStore.getState().updateLocalMetadata(err.metadata);
+        socket.emit('media:file-metadata', {
+          mediaGeneration: mediaGen,
+          metadata: err.metadata,
+        });
+      }
+
+      usePlaybackStore.getState().setPlaybackError(message, errorCode);
       socket.emit('media:readiness', {
         mediaGeneration: mediaGen,
         readiness: 'error',
         errorMessage: message,
       });
     }
-  }
-
-  private probeVideoMetadata(objectUrl: string): Promise<{
-    duration: number;
-    width: number;
-    height: number;
-  }> {
-    return new Promise((resolve, reject) => {
-      const video = document.createElement('video');
-      video.preload = 'metadata';
-      video.muted = true;
-
-      const cleanup = () => {
-        video.onloadedmetadata = null;
-        video.onerror = null;
-        video.removeAttribute('src');
-        video.load();
-      };
-
-      const timer = window.setTimeout(() => {
-        cleanup();
-        reject(new Error('Timed out reading movie metadata.'));
-      }, 15_000);
-
-      video.onloadedmetadata = () => {
-        window.clearTimeout(timer);
-        const duration = Number.isFinite(video.duration) ? video.duration : 0;
-        const width = video.videoWidth || 0;
-        const height = video.videoHeight || 0;
-        cleanup();
-        if (width === 0 && height === 0) {
-          reject(
-            new Error(
-              'No decodable video track found. The codec (e.g., HEVC/Dolby) may not be supported by this browser. MP4 with H.264 + AAC is recommended.',
-            ),
-          );
-          return;
-        }
-        resolve({ duration, width, height });
-      };
-
-      video.onerror = () => {
-        window.clearTimeout(timer);
-        cleanup();
-        reject(
-          new Error(
-            'Browser could not decode this movie file. Try MP4 (H.264 video + AAC audio) for universal playback.',
-          ),
-        );
-      };
-
-      video.src = objectUrl;
-    });
   }
 
   private startBackgroundFullHash(file: File, mediaGen: number, quickHash: string): void {
@@ -1131,7 +1149,13 @@ class RoomController {
     const snap = useRoomStore.getState().snapshot;
     if (!snap) return;
 
+    this.cancelActiveMediaProbe();
+    const myProbeSeq = this.probeSequence;
+    const probeCtrl = new AbortController();
+    this.probeAbortController = probeCtrl;
+
     useMediaStore.getState().setStreamStage('waiting_source');
+    useMediaStore.getState().setScreenShareAudioWarning(null);
     this.stopOutboundMediaStreamOnly();
 
     const objectUrl = URL.createObjectURL(file);
@@ -1141,173 +1165,154 @@ class RoomController {
       metadata: {
         fileName: file.name,
         fileSize: file.size,
-        mimeType: file.type || 'video/mp4',
+        mimeType: file.type || '',
         duration: 0,
         width: 0,
         height: 0,
         codecCompatible: true,
+        probeStatus: 'reading_metadata',
+        videoDecodable: 'unknown',
+        audioDecodable: 'unknown',
       },
     });
 
-    videoElement.src = objectUrl;
-    await new Promise<void>((resolve, reject) => {
-      const cleanup = () => {
-        videoElement.removeEventListener('canplay', onReady);
-        videoElement.removeEventListener('loadeddata', onReady);
-        videoElement.removeEventListener('error', onErr);
-      };
-      const onReady = () => {
-        cleanup();
-        resolve();
-      };
-      const onErr = () => {
-        cleanup();
-        reject(
-          new Error(
-            'Could not decode selected movie file for streaming. MP4 (H.264 + AAC) is recommended.',
-          ),
-        );
-      };
-      videoElement.addEventListener('canplay', onReady);
-      videoElement.addEventListener('loadeddata', onReady);
-      videoElement.addEventListener('error', onErr);
-    });
-
-    if (videoElement.videoWidth === 0 || videoElement.videoHeight === 0) {
-      throw new Error(
-        'Selected file has no decodable video track. Try converting to MP4 (H.264 + AAC) or use Screen Share.',
-      );
-    }
-
-    const captureCapable = videoElement as HTMLVideoElement & {
-      captureStream?: () => MediaStream;
-      mozCaptureStream?: () => MediaStream;
-    };
-    const captureFn = captureCapable.captureStream ?? captureCapable.mozCaptureStream;
-    if (typeof captureFn !== 'function') {
-      useMediaStore.getState().setStreamStage('failed');
-      throw new Error(
-        'HTMLMediaElement.captureStream() is not supported in this browser. Use Screen Sharing (browser tab) as a fallback.',
-      );
-    }
-
-    useMediaStore.getState().setStreamStage('capturing');
-
-    // Start playing source element FIRST so Chromium produces live video frames before captureStream()
     try {
-      await videoElement.play();
-    } catch {
-      usePlaybackStore.getState().setAutoplayBlocked(true);
-    }
-
-    const captured = captureFn.call(videoElement);
-    // Wait briefly for captureStream() to attach video track if asynchronous
-    let videoTrack = captured.getVideoTracks()[0] ?? null;
-    if (!videoTrack) {
-      videoTrack = await new Promise<MediaStreamTrack | null>((resolve) => {
-        const timer = window.setTimeout(() => {
-          captured.removeEventListener('addtrack', onAddTrack);
-          resolve(captured.getVideoTracks()[0] ?? null);
-        }, 1500);
-        const onAddTrack = (e: MediaStreamTrackEvent) => {
-          if (e.track.kind === 'video') {
-            window.clearTimeout(timer);
-            captured.removeEventListener('addtrack', onAddTrack);
-            resolve(e.track);
-          }
-        };
-        captured.addEventListener('addtrack', onAddTrack);
+      const probeResult = await probeLocalMediaFile({
+        file,
+        objectUrl,
+        targetVideoElement: videoElement,
+        signal: probeCtrl.signal,
+        mediaGeneration: snap.mediaGeneration,
+        onProgress: (_stage, partialMeta) => {
+          if (this.probeSequence !== myProbeSeq) return;
+          usePlaybackStore.getState().updateLocalMetadata(partialMeta);
+        },
       });
-    }
 
-    if (!videoTrack || videoTrack.readyState !== 'live') {
-      useMediaStore.getState().setStreamStage('failed');
-      throw new Error(
-        'Failed to capture an active video track from the local player. Try Screen Sharing a browser tab instead.',
-      );
-    }
+      if (this.probeSequence !== myProbeSeq) return;
+      usePlaybackStore.getState().updateLocalMetadata(probeResult.metadata);
+      usePlaybackStore.getState().setProbeDurationMs(probeResult.probeDurationMs);
+      usePlaybackStore.getState().setPlaybackError(null, null);
 
-    const outgoing = new MediaStream();
-    outgoing.addTrack(videoTrack);
+      useMediaStore.getState().setStreamStage('capturing');
 
-    // Separate outgoing movie audio from host monitoring volume using a reusable Web Audio graph
-    let hasAudio = captured.getAudioTracks().length > 0;
-    try {
-      const AudioCtx = window.AudioContext;
-      if (AudioCtx) {
-        let graph = this.streamAudioGraphs.get(videoElement);
-        if (!graph) {
-          const ctx = new AudioCtx();
-          const sourceNode = ctx.createMediaElementSource(videoElement);
-          const remoteDest = ctx.createMediaStreamDestination();
-          const monitorGain = ctx.createGain();
-          sourceNode.connect(remoteDest);
-          sourceNode.connect(monitorGain);
-          monitorGain.connect(ctx.destination);
-          graph = { ctx, sourceNode, monitorGain, remoteDest };
-          this.streamAudioGraphs.set(videoElement, graph);
+      const captureResult = await captureLocalVideoElementStream({
+        videoElement,
+        inspected: probeResult.inspected,
+        signal: probeCtrl.signal,
+        mediaGeneration: snap.mediaGeneration,
+      });
+
+      if (this.probeSequence !== myProbeSeq) return;
+      this.probeAbortController = null;
+
+      if (captureResult.autoplayBlocked) {
+        usePlaybackStore.getState().setAutoplayBlocked(true);
+      }
+      if (captureResult.audioWarning) {
+        useMediaStore.getState().setScreenShareAudioWarning(captureResult.audioWarning);
+      }
+
+      const outgoing = new MediaStream();
+      outgoing.addTrack(captureResult.videoTrack);
+
+      // Separate outgoing movie audio from host monitoring volume using a reusable Web Audio graph
+      let hasAudio = captureResult.capturedStream.getAudioTracks().length > 0;
+      try {
+        const AudioCtx = window.AudioContext;
+        if (AudioCtx) {
+          let graph = this.streamAudioGraphs.get(videoElement);
+          if (!graph) {
+            const ctx = new AudioCtx();
+            const sourceNode = ctx.createMediaElementSource(videoElement);
+            const remoteDest = ctx.createMediaStreamDestination();
+            const monitorGain = ctx.createGain();
+            sourceNode.connect(remoteDest);
+            sourceNode.connect(monitorGain);
+            monitorGain.connect(ctx.destination);
+            graph = { ctx, sourceNode, monitorGain, remoteDest };
+            this.streamAudioGraphs.set(videoElement, graph);
+          }
+
+          if (graph.ctx.state === 'suspended') {
+            await graph.ctx.resume();
+          }
+
+          const ui = useUiStore.getState();
+          graph.monitorGain.gain.value = ui.movieMuted ? 0 : ui.movieVolume;
+
+          this.streamAudioCtx = graph.ctx;
+          this.streamSourceNode = graph.sourceNode;
+          this.streamMonitorGain = graph.monitorGain;
+          this.streamSourceElement = videoElement;
+
+          const routedAudioTrack = graph.remoteDest.stream.getAudioTracks()[0];
+          if (routedAudioTrack && hasAudio) {
+            outgoing.addTrack(routedAudioTrack);
+          }
         }
-
-        if (graph.ctx.state === 'suspended') {
-          await graph.ctx.resume();
-        }
-
-        const ui = useUiStore.getState();
-        graph.monitorGain.gain.value = ui.movieMuted ? 0 : ui.movieVolume;
-
-        this.streamAudioCtx = graph.ctx;
-        this.streamSourceNode = graph.sourceNode;
-        this.streamMonitorGain = graph.monitorGain;
-        this.streamSourceElement = videoElement;
-
-        const routedAudioTrack = graph.remoteDest.stream.getAudioTracks()[0];
-        if (routedAudioTrack) {
-          outgoing.addTrack(routedAudioTrack);
+      } catch {
+        const directAudio = captureResult.capturedStream.getAudioTracks()[0];
+        if (directAudio) {
+          outgoing.addTrack(directAudio);
           hasAudio = true;
         }
       }
-    } catch {
-      const directAudio = captured.getAudioTracks()[0];
-      if (directAudio) {
-        outgoing.addTrack(directAudio);
-        hasAudio = true;
-      }
-    }
 
-    this.outboundMediaStream = outgoing;
-    useMediaStore.getState().setStreamStage('negotiating');
+      this.outboundMediaStream = outgoing;
+      useMediaStore.getState().setStreamStage('negotiating');
 
-    const res = await new Promise<AckResponse<{ activeStream: RoomSnapshot['activeStream'] }>>(
-      (resolve) => {
-        getSocket().emit(
-          'media:stream-start',
-          {
-            mediaGeneration: snap.mediaGeneration,
-            mode: 'local_stream',
-            quality,
-            hasAudio,
-            title: file.name,
-          },
-          resolve,
-        );
-      },
-    );
-
-    if (!res.ok || !res.data.activeStream) {
-      this.stopOutboundMediaStreamOnly();
-      useMediaStore.getState().setStreamStage('failed');
-      throw new Error(res.ok ? 'Failed to register stream.' : res.error.message);
-    }
-
-    const remote = selectRemoteParticipant(useRoomStore.getState());
-    if (remote && remote.connected) {
-      await this.peerManager.ensureChannel(
-        'media',
-        remote.id,
-        res.data.activeStream.mediaGeneration,
-        outgoing,
+      const res = await new Promise<AckResponse<{ activeStream: RoomSnapshot['activeStream'] }>>(
+        (resolve) => {
+          getSocket().emit(
+            'media:stream-start',
+            {
+              mediaGeneration: snap.mediaGeneration,
+              mode: 'local_stream',
+              quality,
+              hasAudio,
+              title: file.name,
+            },
+            resolve,
+          );
+        },
       );
-      await this.applyMediaStreamQuality(quality);
+
+      if (!res.ok || !res.data.activeStream) {
+        this.stopOutboundMediaStreamOnly();
+        useMediaStore.getState().setStreamStage('failed');
+        throw new LocalMediaError(
+          'MEDIA_WEBRTC_NEGOTIATION_FAILED',
+          res.ok ? 'Failed to register stream.' : res.error.message,
+        );
+      }
+
+      const remote = selectRemoteParticipant(useRoomStore.getState());
+      if (remote && remote.connected) {
+        await this.peerManager.ensureChannel(
+          'media',
+          remote.id,
+          res.data.activeStream.mediaGeneration,
+          outgoing,
+        );
+        await this.applyMediaStreamQuality(quality);
+      }
+    } catch (err) {
+      if (this.probeSequence !== myProbeSeq) return;
+      this.probeAbortController = null;
+      if (err instanceof LocalMediaError && err.code === 'MEDIA_PROBE_CANCELLED') {
+        return;
+      }
+      if (err instanceof LocalMediaError && err.metadata) {
+        usePlaybackStore.getState().updateLocalMetadata(err.metadata);
+      }
+      const code = err instanceof LocalMediaError ? err.code : 'MEDIA_VIDEO_DECODE_FAILED';
+      const msg = err instanceof Error ? err.message : 'Failed to stream selected movie file.';
+      usePlaybackStore.getState().setPlaybackError(msg, code);
+      useMediaStore.getState().setStreamStage(
+        code === 'MEDIA_AUTOPLAY_BLOCKED' ? 'blocked' : 'failed',
+      );
+      throw err;
     }
   }
 
