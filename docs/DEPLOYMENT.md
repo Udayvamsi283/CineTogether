@@ -146,11 +146,21 @@ When testing via **Cloudflare Quick Tunnel** (`cloudflared tunnel --url http://l
 
 ## 8. Connecting CineTogether Desktop V2.0 to Render & Tailscale
 
+### Render Build Command, Start Command & Environment Variables
+CineTogether's web build compiles only `@cinetogether/shared`, `@cinetogether/media-engine`, `@cinetogether/server`, and `@cinetogether/client` — Render **never** needs Electron, `mpv`, or `FFmpeg` binaries.
+
+- **Build Command**: `ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm install && npm run build`
+  *(Or set `ELECTRON_SKIP_BINARY_DOWNLOAD=1` in Render Environment Variables with the standard `npm install && npm run build` command.)*
+- **Start Command**: `npm start` *(runs `node apps/server/dist/index.js`)*
+
 ### Backend Render CORS Configuration
 Keep your existing Render service. Ensure `ALLOW_DESKTOP_ORIGIN=true` (enabled by default in `.env.example`) so Express + Socket.IO trusts requests from the packaged Electron origin (`app://cinetogether`) without opening wildcard CORS:
 
 ```env
+NODE_ENV=production
+TRUST_PROXY=true
 ALLOW_DESKTOP_ORIGIN=true
+ELECTRON_SKIP_BINARY_DOWNLOAD=1
 APP_ORIGIN=https://<your-render-service>.onrender.com
 PUBLIC_URL=https://<your-render-service>.onrender.com
 ```

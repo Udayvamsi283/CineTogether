@@ -31,7 +31,8 @@ Thumbs.db
 *.swp
 *.swo
 
-# Desktop binaries & packaged installers (fetched/built locally, never committed)
+# Desktop binaries, synced renderer builds & packaged installers (fetched/built locally, never committed)
 apps/desktop/vendor/
 apps/desktop/release/
 apps/desktop/out/
+apps/desktop/renderer-dist/
