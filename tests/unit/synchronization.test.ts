@@ -10,6 +10,7 @@ import {
   BUBBLE_CONSTRAINTS,
   clampBubbleSize,
   getBubblePixelCoords,
+  getMaxBubbleSize,
   pixelCoordsToBubblePosition,
 } from '@/lib/playback/bubbleConstraints';
 import { computeQuickFileFingerprint } from '@/lib/media/fileVerification';
@@ -328,7 +329,8 @@ describe('Webcam Bubble Constraints', () => {
   it('clamps bubble size and keeps coordinates inside container bounds', () => {
     const container = { width: 1280, height: 720 };
     expect(clampBubbleSize(40, container)).toBe(BUBBLE_CONSTRAINTS.MIN_SIZE);
-    expect(clampBubbleSize(500, container)).toBe(BUBBLE_CONSTRAINTS.MAX_SIZE);
+    expect(clampBubbleSize(500, container)).toBe(500);
+    expect(clampBubbleSize(4000, container)).toBe(getMaxBubbleSize(container));
 
     const pos = pixelCoordsToBubblePosition(-200, 9999, 130, container);
     const px = getBubblePixelCoords(pos, container);

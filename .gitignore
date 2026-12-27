@@ -30,3 +30,8 @@ Thumbs.db
 .idea/
 *.swp
 *.swo
+
+# Desktop binaries & packaged installers (fetched/built locally, never committed)
+apps/desktop/vendor/
+apps/desktop/release/
+apps/desktop/out/

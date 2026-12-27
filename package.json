@@ -14,13 +14,18 @@
   },
   "scripts": {
     "dev": "concurrently -k -n server,client -c magenta,cyan \"npm run dev --workspace=@cinetogether/server\" \"npm run dev --workspace=@cinetogether/client\"",
-    "build": "npm run build --workspace=@cinetogether/shared && npm run build --workspace=@cinetogether/server && npm run build --workspace=@cinetogether/client",
+    "build": "npm run build --workspace=@cinetogether/shared && npm run build --workspace=@cinetogether/media-engine && npm run build --workspace=@cinetogether/server && npm run build --workspace=@cinetogether/client",
     "start": "node apps/server/dist/index.js",
     "lint": "eslint .",
-    "typecheck": "npm run typecheck --workspace=@cinetogether/shared && npm run typecheck --workspace=@cinetogether/server && npm run typecheck --workspace=@cinetogether/client",
+    "typecheck": "npm run typecheck --workspace=@cinetogether/shared && npm run typecheck --workspace=@cinetogether/media-engine && npm run typecheck --workspace=@cinetogether/server && npm run typecheck --workspace=@cinetogether/client && npm run typecheck --workspace=@cinetogether/desktop",
     "test": "vitest run",
     "test:unit": "vitest run --project unit",
     "test:integration": "vitest run --project integration",
+    "desktop:test": "vitest run --project desktop",
+    "desktop:fetch-binaries": "node scripts/fetch-native-binaries.mjs",
+    "desktop:dev": "npm run build --workspace=@cinetogether/shared && npm run build --workspace=@cinetogether/media-engine && npm run build --workspace=@cinetogether/desktop && npm run dev --workspace=@cinetogether/desktop",
+    "desktop:build": "npm run build && npm run build --workspace=@cinetogether/desktop",
+    "desktop:package": "npm run desktop:build && npm run package --workspace=@cinetogether/desktop",
     "test:e2e": "playwright test"
   },
   "devDependencies": {

@@ -5,6 +5,11 @@ import type {
   PlaybackState,
   ScheduledPlaybackAction,
 } from '@cinetogether/shared';
+import type {
+  NormalizedAudioTrack,
+  NormalizedSubtitleTrack,
+  PlaybackEngineKind,
+} from '@cinetogether/media-engine';
 import type { LoadedSubtitleTrack } from '@/lib/media/subtitles';
 
 export type SyncHealthStatus =
@@ -19,6 +24,16 @@ interface PlaybackStoreState {
   scheduledAction: ScheduledPlaybackAction | null;
   localFile: File | null;
   localObjectUrl: string | null;
+  nativeFileHandleId: string | null;
+  activeEngine: PlaybackEngineKind;
+  activeDecoder: string | null;
+  nativeAudioTracks: NormalizedAudioTrack[];
+  nativeSubtitleTracks: NormalizedSubtitleTrack[];
+  audioDelaySec: number;
+  subtitleDelaySec: number;
+  subtitleVisible: boolean;
+  droppedFrames: number | null;
+  estimatedFps: number | null;
   localMetadata: LocalMediaMetadata | null;
   localQuickHash: string | null;
   localFullHash: string | null;
@@ -52,7 +67,24 @@ interface PlaybackStoreState {
   setLocalMedia: (params: {
     file: File | null;
     objectUrl: string | null;
+    nativeFileHandleId?: string | null;
+    activeEngine?: PlaybackEngineKind;
     metadata: LocalMediaMetadata | null;
+  }) => void;
+  setActiveEngine: (engine: PlaybackEngineKind, decoder?: string | null) => void;
+  setNativeTracks: (
+    audioTracks: NormalizedAudioTrack[],
+    subtitleTracks: NormalizedSubtitleTrack[],
+  ) => void;
+  setNativeDelays: (params: {
+    audioDelaySec?: number;
+    subtitleDelaySec?: number;
+    subtitleVisible?: boolean;
+  }) => void;
+  setNativeStats: (params: {
+    droppedFrames?: number | null;
+    estimatedFps?: number | null;
+    activeDecoder?: string | null;
   }) => void;
   updateLocalMetadata: (metadata: LocalMediaMetadata) => void;
   setLocalHashes: (params: {
@@ -88,6 +120,16 @@ export const usePlaybackStore = create<PlaybackStoreState>((set, get) => ({
   scheduledAction: null,
   localFile: null,
   localObjectUrl: null,
+  nativeFileHandleId: null,
+  activeEngine: 'browser',
+  activeDecoder: null,
+  nativeAudioTracks: [],
+  nativeSubtitleTracks: [],
+  audioDelaySec: 0,
+  subtitleDelaySec: 0,
+  subtitleVisible: true,
+  droppedFrames: null,
+  estimatedFps: null,
   localMetadata: null,
   localQuickHash: null,
   localFullHash: null,
@@ -115,14 +157,25 @@ export const usePlaybackStore = create<PlaybackStoreState>((set, get) => ({
 
   setScheduledAction: (scheduledAction) => set({ scheduledAction }),
 
-  setLocalMedia: ({ file, objectUrl, metadata }) => {
+  setLocalMedia: ({
+    file,
+    objectUrl,
+    nativeFileHandleId = null,
+    activeEngine,
+    metadata,
+  }) => {
     const prevUrl = get().localObjectUrl;
     if (prevUrl && prevUrl !== objectUrl) {
       URL.revokeObjectURL(prevUrl);
     }
-    set({
+    set((s) => ({
       localFile: file,
       localObjectUrl: objectUrl,
+      nativeFileHandleId,
+      activeEngine: activeEngine ?? s.activeEngine,
+      activeDecoder: metadata?.activeDecoder ?? null,
+      nativeAudioTracks: [],
+      nativeSubtitleTracks: [],
       localMetadata: metadata,
       localQuickHash: null,
       localFullHash: null,
@@ -135,8 +188,32 @@ export const usePlaybackStore = create<PlaybackStoreState>((set, get) => ({
       playbackErrorCode: null,
       probeDurationMs: null,
       autoplayBlocked: false,
-    });
+    }));
   },
+
+  setActiveEngine: (activeEngine, activeDecoder) =>
+    set((s) => ({
+      activeEngine,
+      activeDecoder: activeDecoder !== undefined ? activeDecoder : s.activeDecoder,
+    })),
+
+  setNativeTracks: (nativeAudioTracks, nativeSubtitleTracks) =>
+    set({ nativeAudioTracks, nativeSubtitleTracks }),
+
+  setNativeDelays: ({ audioDelaySec, subtitleDelaySec, subtitleVisible }) =>
+    set((s) => ({
+      audioDelaySec: audioDelaySec !== undefined ? audioDelaySec : s.audioDelaySec,
+      subtitleDelaySec:
+        subtitleDelaySec !== undefined ? subtitleDelaySec : s.subtitleDelaySec,
+      subtitleVisible: subtitleVisible !== undefined ? subtitleVisible : s.subtitleVisible,
+    })),
+
+  setNativeStats: ({ droppedFrames, estimatedFps, activeDecoder }) =>
+    set((s) => ({
+      droppedFrames: droppedFrames !== undefined ? droppedFrames : s.droppedFrames,
+      estimatedFps: estimatedFps !== undefined ? estimatedFps : s.estimatedFps,
+      activeDecoder: activeDecoder !== undefined ? activeDecoder : s.activeDecoder,
+    })),
 
   updateLocalMetadata: (metadata) =>
     set((s) => ({
@@ -195,6 +272,15 @@ export const usePlaybackStore = create<PlaybackStoreState>((set, get) => ({
     set({
       localFile: null,
       localObjectUrl: null,
+      nativeFileHandleId: null,
+      activeDecoder: null,
+      nativeAudioTracks: [],
+      nativeSubtitleTracks: [],
+      audioDelaySec: 0,
+      subtitleDelaySec: 0,
+      subtitleVisible: true,
+      droppedFrames: null,
+      estimatedFps: null,
       localMetadata: null,
       localQuickHash: null,
       localFullHash: null,

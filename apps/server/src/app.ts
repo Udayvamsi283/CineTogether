@@ -19,6 +19,9 @@ function parseAllowedOrigins(config: ServerConfig): string[] {
     .flatMap((raw) => raw.split(','))
     .map((o) => o.trim().replace(/\/+$/, ''))
     .filter(Boolean);
+  if (config.ALLOW_DESKTOP_ORIGIN) {
+    candidates.push('app://cinetogether');
+  }
   return Array.from(new Set(candidates));
 }
 

@@ -1,6 +1,11 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { StreamingQualityPreset } from '@cinetogether/shared';
+import type {
+  HardwareDecodingMode,
+  HdrOutputMode,
+  PlaybackEnginePreference,
+} from '@cinetogether/media-engine';
 import type { WebcamQualityTarget } from '@/lib/webrtc/LocalMediaService';
 import {
   BUBBLE_CONSTRAINTS,
@@ -17,16 +22,21 @@ export interface UiPreferencesState {
   participantVolumes: Record<string, number>;
   participantMuted: Record<string, boolean>;
   audioDucking: boolean;
+  pushToTalkEnabled: boolean;
   webcamQuality: WebcamQualityTarget;
   mirrorSelfPreview: boolean;
   showSpeakingRing: boolean;
   hideSelfBubble: boolean;
+  bubblesGloballyHidden: boolean;
   hiddenBubbleIds: Record<string, boolean>;
   minimizedBubbleIds: Record<string, boolean>;
   bubblePositions: Record<string, BubblePosition>;
   defaultBubbleSize: number;
   preferredStreamQuality: StreamingQualityPreset;
   customStreamBitrateMbps: number | null;
+  playbackEnginePreference: PlaybackEnginePreference;
+  hwdec: HardwareDecodingMode;
+  hdrMode: HdrOutputMode;
   objectFit: 'contain' | 'cover';
   theatreMode: boolean;
   chatOpen: boolean;
@@ -41,10 +51,13 @@ export interface UiPreferencesState {
   setParticipantVolume: (participantId: string, vol: number) => void;
   setParticipantMuted: (participantId: string, muted: boolean) => void;
   setAudioDucking: (enabled: boolean) => void;
+  setPushToTalkEnabled: (enabled: boolean) => void;
   setWebcamQuality: (quality: WebcamQualityTarget) => void;
   setMirrorSelfPreview: (mirror: boolean) => void;
   setShowSpeakingRing: (show: boolean) => void;
   setHideSelfBubble: (hide: boolean) => void;
+  setBubblesGloballyHidden: (hidden: boolean) => void;
+  toggleBubblesGloballyHidden: () => boolean;
   setBubbleHidden: (id: string, hidden: boolean) => void;
   setBubbleMinimized: (id: string, minimized: boolean) => void;
   setBubblePosition: (key: string, pos: BubblePosition) => void;
@@ -52,6 +65,9 @@ export interface UiPreferencesState {
   resetBubblePositions: () => void;
   setPreferredStreamQuality: (quality: StreamingQualityPreset) => void;
   setCustomStreamBitrateMbps: (mbps: number | null) => void;
+  setPlaybackEnginePreference: (pref: PlaybackEnginePreference) => void;
+  setHwdec: (hwdec: HardwareDecodingMode) => void;
+  setHdrMode: (hdr: HdrOutputMode) => void;
   setObjectFit: (fit: 'contain' | 'cover') => void;
   setTheatreMode: (enabled: boolean) => void;
   setChatOpen: (open: boolean) => void;
@@ -69,10 +85,12 @@ const DEFAULT_PREFS = {
   participantVolumes: {},
   participantMuted: {},
   audioDucking: false,
+  pushToTalkEnabled: false,
   webcamQuality: '480p' as WebcamQualityTarget,
   mirrorSelfPreview: true,
   showSpeakingRing: true,
   hideSelfBubble: false,
+  bubblesGloballyHidden: false,
   hiddenBubbleIds: {},
   minimizedBubbleIds: {},
   bubblePositions: {
@@ -82,6 +100,9 @@ const DEFAULT_PREFS = {
   defaultBubbleSize: BUBBLE_CONSTRAINTS.DEFAULT_SIZE,
   preferredStreamQuality: '720p' as StreamingQualityPreset,
   customStreamBitrateMbps: null as number | null,
+  playbackEnginePreference: 'auto' as PlaybackEnginePreference,
+  hwdec: 'auto-safe' as HardwareDecodingMode,
+  hdrMode: 'auto' as HdrOutputMode,
   objectFit: 'contain' as const,
   theatreMode: false,
   chatOpen: false,
@@ -112,10 +133,20 @@ export const useUiStore = create<UiPreferencesState>()(
           participantMuted: { ...s.participantMuted, [participantId]: muted },
         })),
       setAudioDucking: (audioDucking) => set({ audioDucking }),
+      setPushToTalkEnabled: (pushToTalkEnabled) => set({ pushToTalkEnabled }),
       setWebcamQuality: (webcamQuality) => set({ webcamQuality }),
       setMirrorSelfPreview: (mirrorSelfPreview) => set({ mirrorSelfPreview }),
       setShowSpeakingRing: (showSpeakingRing) => set({ showSpeakingRing }),
       setHideSelfBubble: (hideSelfBubble) => set({ hideSelfBubble }),
+      setBubblesGloballyHidden: (bubblesGloballyHidden) => set({ bubblesGloballyHidden }),
+      toggleBubblesGloballyHidden: () => {
+        let nextVal = false;
+        set((s) => {
+          nextVal = !s.bubblesGloballyHidden;
+          return { bubblesGloballyHidden: nextVal };
+        });
+        return nextVal;
+      },
       setBubbleHidden: (id, hidden) =>
         set((s) => ({ hiddenBubbleIds: { ...s.hiddenBubbleIds, [id]: hidden } })),
       setBubbleMinimized: (id, minimized) =>
@@ -148,6 +179,10 @@ export const useUiStore = create<UiPreferencesState>()(
         })),
       setPreferredStreamQuality: (preferredStreamQuality) => set({ preferredStreamQuality }),
       setCustomStreamBitrateMbps: (customStreamBitrateMbps) => set({ customStreamBitrateMbps }),
+      setPlaybackEnginePreference: (playbackEnginePreference) =>
+        set({ playbackEnginePreference }),
+      setHwdec: (hwdec) => set({ hwdec }),
+      setHdrMode: (hdrMode) => set({ hdrMode }),
       setObjectFit: (objectFit) => set({ objectFit }),
       setTheatreMode: (theatreMode) => set({ theatreMode }),
       setChatOpen: (chatOpen) => set({ chatOpen }),
@@ -164,6 +199,7 @@ export const useUiStore = create<UiPreferencesState>()(
         voiceVolume: state.voiceVolume,
         notificationVolume: state.notificationVolume,
         audioDucking: state.audioDucking,
+        pushToTalkEnabled: state.pushToTalkEnabled,
         webcamQuality: state.webcamQuality,
         mirrorSelfPreview: state.mirrorSelfPreview,
         showSpeakingRing: state.showSpeakingRing,
@@ -172,6 +208,9 @@ export const useUiStore = create<UiPreferencesState>()(
         bubblePositions: state.bubblePositions,
         preferredStreamQuality: state.preferredStreamQuality,
         customStreamBitrateMbps: state.customStreamBitrateMbps,
+        playbackEnginePreference: state.playbackEnginePreference,
+        hwdec: state.hwdec,
+        hdrMode: state.hdrMode,
         objectFit: state.objectFit,
       }),
     },

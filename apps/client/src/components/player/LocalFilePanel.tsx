@@ -10,7 +10,9 @@ import {
   ShieldCheck,
   XCircle,
 } from 'lucide-react';
+import { isDesktopEnvironment } from '@/lib/desktop/desktopBridge';
 import { roomController } from '@/services/roomController';
+import { useMediaStore } from '@/stores/useMediaStore';
 import { usePlaybackStore } from '@/stores/usePlaybackStore';
 import {
   selectLocalParticipant,
@@ -78,8 +80,12 @@ export const LocalFilePanel: React.FC<{
   const localFullHash = usePlaybackStore((s) => s.localFullHash);
   const localQuickHash = usePlaybackStore((s) => s.localQuickHash);
   const localObjectUrl = usePlaybackStore((s) => s.localObjectUrl);
+  const nativeFileHandleId = usePlaybackStore((s) => s.nativeFileHandleId);
+  const activeEngine = usePlaybackStore((s) => s.activeEngine);
+  const activeDecoder = usePlaybackStore((s) => s.activeDecoder);
   const playbackError = usePlaybackStore((s) => s.playbackError);
   const nativePlaybackTest = usePlaybackStore((s) => s.nativePlaybackTest);
+  const desktopRuntime = useMediaStore((s) => s.desktopRuntime);
 
   if (!snapshot || snapshot.viewingMode !== 'synchronized_local') return null;
 
@@ -89,11 +95,16 @@ export const LocalFilePanel: React.FC<{
   const allReady = snapshot.participants
     .filter((p) => p.connected)
     .every((p) => p.readiness === 'ready');
+  const hasLoadedLocal =
+    activeEngine === 'native_mpv' ? Boolean(nativeFileHandleId) : Boolean(localObjectUrl);
   const canStart =
-    Boolean(localObjectUrl) &&
+    hasLoadedLocal &&
     allReady &&
     localMetadata?.videoDecodable === true &&
     (!isMismatch || snapshot.mismatchConfirmedByHost);
+
+  const prefersNative =
+    isDesktopEnvironment() && roomController.resolvePreferredEngine() === 'native_mpv';
 
   const probeStatus = localMetadata?.probeStatus ?? (playbackError ? 'error' : 'ready');
   const resolutionBadge = (() => {
@@ -152,23 +163,58 @@ export const LocalFilePanel: React.FC<{
             <FileVideo className="h-5 w-5" aria-hidden="true" />
           </div>
           <div>
-            <h2 className="text-sm font-semibold text-zinc-100">
-              Synchronized Local Movie
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm font-semibold text-zinc-100">
+                Synchronized Local Movie
+              </h2>
+              <span className="rounded-full border border-violet-500/30 bg-violet-500/15 px-2 py-0.5 text-[10px] font-medium text-violet-200">
+                {activeEngine === 'native_mpv' || prefersNative
+                  ? 'Engine: Native mpv'
+                  : 'Engine: Browser HTML5'}
+              </span>
+            </div>
             <p className="text-xs text-zinc-400">
-              Original local quality · Never uploaded · MP4 (H.264 + AAC) recommended
+              {prefersNative
+                ? 'Original local quality via mpv · Supports MKV, HEVC 10-bit, Dolby/DTS & ASS/PGS'
+                : 'Original local quality · Never uploaded · MP4 (H.264 + AAC) recommended'}
             </p>
+            {isDesktopEnvironment() &&
+              desktopRuntime &&
+              !desktopRuntime.mpv.available &&
+              desktopRuntime.mpv.blockedReason && (
+                <p className="mt-1 text-[11px] text-amber-300">
+                  Native mpv unavailable ({desktopRuntime.mpv.blockedReason}) — using Browser engine.
+                </p>
+              )}
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => fileInputRef.current?.click()}
-          className="inline-flex items-center gap-2 rounded-xl bg-violet-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-violet-500"
-        >
-          <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
-          {localMetadata ? 'Change Movie' : 'Select Local Movie'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              if (prefersNative) {
+                void roomController.pickAndSelectNativeMovieFile();
+              } else {
+                fileInputRef.current?.click();
+              }
+            }}
+            className="inline-flex items-center gap-2 rounded-xl bg-violet-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-violet-500"
+          >
+            <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+            {localMetadata ? 'Change Movie' : 'Select Local Movie'}
+          </button>
+          {prefersNative && (
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="rounded-xl border border-white/12 px-2.5 py-2 text-[11px] text-zinc-300 hover:bg-white/10"
+              title="Pick file via browser HTML5 input"
+            >
+              Browser Picker
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Selected file metadata */}
@@ -189,6 +235,9 @@ export const LocalFilePanel: React.FC<{
               <span>Container: {localMetadata.container.toUpperCase()}</span>
             )}
             <span>Codec: {codecSummary}</span>
+            {(activeDecoder || localMetadata.activeDecoder) && (
+              <span>Decoder: {activeDecoder || localMetadata.activeDecoder}</span>
+            )}
           </div>
           {localMetadata.compatibilityNote && !playbackError && (
             <p className="mt-2 text-[11px] text-amber-300">{localMetadata.compatibilityNote}</p>

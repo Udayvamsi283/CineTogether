@@ -6,6 +6,7 @@ export default defineConfig({
     alias: {
       '@': path.resolve(__dirname, 'apps/client/src'),
       '@cinetogether/shared': path.resolve(__dirname, 'packages/shared/src/index.ts'),
+      '@cinetogether/media-engine': path.resolve(__dirname, 'packages/media-engine/src/index.ts'),
     },
   },
   test: {
@@ -25,6 +26,15 @@ export default defineConfig({
           include: ['tests/integration/**/*.test.ts'],
           environment: 'node',
           testTimeout: 15000,
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'desktop',
+          include: ['tests/desktop/**/*.test.ts'],
+          environment: 'node',
+          testTimeout: 20000,
         },
       },
     ],

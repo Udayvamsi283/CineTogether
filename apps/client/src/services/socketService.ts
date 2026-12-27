@@ -4,17 +4,45 @@ import type { ClientToServerEvents, ServerToClientEvents } from '@cinetogether/s
 export type TypedClientSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
 
 let socketInstance: TypedClientSocket | null = null;
+let configuredServerUrl: string | null = null;
+
+export function configureSocketServerUrl(serverUrl: string | null): void {
+  const normalized = serverUrl?.trim().replace(/\/+$/, '') || null;
+  if (normalized === configuredServerUrl) return;
+  configuredServerUrl = normalized;
+  if (socketInstance) {
+    socketInstance.disconnect();
+    socketInstance = null;
+  }
+}
+
+export function getConfiguredServerUrl(): string | null {
+  return configuredServerUrl;
+}
+
+export function getApiBaseUrl(): string {
+  return configuredServerUrl ?? '';
+}
 
 export function getSocket(): TypedClientSocket {
   if (!socketInstance) {
-    socketInstance = io({
-      autoConnect: false,
-      transports: ['websocket', 'polling'],
-      reconnection: true,
-      reconnectionAttempts: Infinity,
-      reconnectionDelay: 800,
-      reconnectionDelayMax: 6000,
-    });
+    socketInstance = configuredServerUrl
+      ? io(configuredServerUrl, {
+          autoConnect: false,
+          transports: ['websocket', 'polling'],
+          reconnection: true,
+          reconnectionAttempts: Infinity,
+          reconnectionDelay: 800,
+          reconnectionDelayMax: 6000,
+        })
+      : io({
+          autoConnect: false,
+          transports: ['websocket', 'polling'],
+          reconnection: true,
+          reconnectionAttempts: Infinity,
+          reconnectionDelay: 800,
+          reconnectionDelayMax: 6000,
+        });
   }
   return socketInstance;
 }

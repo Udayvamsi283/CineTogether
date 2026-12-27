@@ -87,5 +87,28 @@ Original movie files are never modified or uploaded. Install FFmpeg locally and 
 ## Rooms & Sessions
 
 ### Room disappeared after server restart
-- **Cause**: CineTogether V1 stores active rooms in server memory with no database.
+- **Cause**: CineTogether V1/V2 stores active rooms in server memory with no database.
 - **Fix**: Create a new room and share the fresh invitation link.
+
+---
+
+## Desktop App, Native `mpv` & Controls (V2.0)
+
+### Windows Smart App Control blocks `electron.exe`, `mpv.exe`, or installer `.exe`
+- **Symptom**: Windows error `"An Application Control policy has blocked this file"`.
+- **Cause**: Windows 11 **Smart App Control** in strict evaluation/on mode blocks unsigned `.exe` binaries without a trusted Authenticode signature.
+- **Resolution**: Check **Diagnostics -> Desktop Native Runtime** (`mpv` / `ffmpeg` / `ffprobe` status and `blockedReason`). Obtain signed binaries / sign the packaged Windows installer with an Authenticode code-signing certificate, or configure custom verified paths under **Settings -> Server & Desktop Engine**. Do **not** weaken Windows OS security protections as an application hack.
+
+### Desktop app connects to localhost instead of Render
+- Open **Settings -> Server & Desktop Engine** and update **Backend Server URL** to `https://<your-render-service>.onrender.com`, then reconnect/create a room. Ensure `ALLOW_DESKTOP_ORIGIN=true` is enabled on the server.
+
+### Push-to-Talk (`S`) or Hide Bubbles (`H`) didn't trigger
+- Keyboard shortcuts intentionally pause while typing inside Chat, inputs, textareas, IME composition, Ctrl/Alt/Meta combos, or when Settings is open.
+- Click the movie theatre stage outside inputs. Ensure **Movie Mode Microphone (Push-to-Talk)** is enabled under **Settings -> Audio & Communication** for `S`.
+
+### Two-Computer Windows 11 Manual Acceptance Checklist (With Unsigned/External Sign-off Note)
+1. Deploy latest server to Render (`ALLOW_DESKTOP_ORIGIN=true`), verify `GET /api/health` returns `"status": "ok"`.
+2. Launch CineTogether Desktop on Host & Guest PCs (over Tailscale or TURN), confirm both point to Render URL.
+3. Host creates room, copies invite link, Guest joins (`2/2`), webcam bubbles appear cleanly.
+4. Select a 2+ GB 10-bit HEVC MKV with AC-3/E-AC-3 & ASS subtitles on both Desktop instances -> verify `ffprobe` reports true codec/bit depth, `native_mpv` initializes smoothly, Stage 1 matches without hanging, Stage 2 pauses during playback, and movie sync stays tight with transparent webcam overlays visible in fullscreen.
+5. Test Fullscreen comms auto-hide toolbar, per-bubble mic mutes, `Settings -> Audio` Push-to-Talk hold/release (`S`), `Ctrl + Scroll` resize past `260px`, and `H` bubble visibility hide/restore.

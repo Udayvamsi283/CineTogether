@@ -10,6 +10,11 @@ import {
   STREAMING_QUALITY_PRESETS,
   type StreamingQualityPreset,
 } from '@cinetogether/shared';
+import {
+  getDesktopBridge,
+  isDesktopEnvironment,
+  type ConversionStrategy,
+} from '@/lib/desktop/desktopBridge';
 import { detectBrowserCapabilities } from '@/lib/media/capability';
 import { roomController } from '@/services/roomController';
 import { useDiagnosticsStore } from '@/stores/useDiagnosticsStore';
@@ -18,6 +23,7 @@ import { usePlaybackStore } from '@/stores/usePlaybackStore';
 import { useRoomStore } from '@/stores/useRoomStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { LocalCompatibilityAssistant } from '@/components/player/LocalCompatibilityAssistant';
+import { DesktopCaptureModal } from './DesktopCaptureModal';
 
 interface StreamControlsBarProps {
   videoRef: React.RefObject<HTMLVideoElement | null>;
@@ -34,12 +40,17 @@ export const StreamControlsBar: React.FC<StreamControlsBarProps> = ({ videoRef }
   const screenShareAudioWarning = useMediaStore((s) => s.screenShareAudioWarning);
   const streamStage = useMediaStore((s) => s.streamStage);
   const mediaConnectionState = useMediaStore((s) => s.mediaConnectionState);
+  const desktopRuntime = useMediaStore((s) => s.desktopRuntime);
+  const conversionJob = useMediaStore((s) => s.conversionJob);
   const mediaStats = useDiagnosticsStore((s) => s.mediaStats);
   const localFile = usePlaybackStore((s) => s.localFile);
   const localMetadata = usePlaybackStore((s) => s.localMetadata);
   const playbackError = usePlaybackStore((s) => s.playbackError);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showVlcHelp, setShowVlcHelp] = useState(false);
+  const [capturePickerOpen, setCapturePickerOpen] = useState(false);
+  const [conversionStrategy, setConversionStrategy] =
+    useState<ConversionStrategy>('audio_aac');
 
   if (!snapshot) return null;
   if (snapshot.viewingMode !== 'local_stream' && snapshot.viewingMode !== 'screen_share') {
@@ -69,6 +80,10 @@ export const StreamControlsBar: React.FC<StreamControlsBarProps> = ({ videoRef }
 
   const handleStartScreenShare = async () => {
     setErrorMsg(null);
+    if (isDesktopEnvironment()) {
+      setCapturePickerOpen(true);
+      return;
+    }
     try {
       await roomController.startScreenShare(preferredQuality);
     } catch (err) {
@@ -77,6 +92,27 @@ export const StreamControlsBar: React.FC<StreamControlsBarProps> = ({ videoRef }
       } else {
         setErrorMsg(err instanceof Error ? err.message : 'Failed to start screen share.');
       }
+    }
+  };
+
+  const handleDesktopPrepareAndStream = async () => {
+    const bridge = getDesktopBridge();
+    const videoEl = videoRef.current;
+    if (!bridge || !videoEl) return;
+    setErrorMsg(null);
+    try {
+      const picked = await bridge.pickMovieFile();
+      if (!picked) return;
+      await roomController.startModeBCompatibilityConversion({
+        videoElement: videoEl,
+        handleId: picked.handleId,
+        strategy: conversionStrategy,
+        quality: preferredQuality,
+      });
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Compatibility preparation failed.',
+      );
     }
   };
 
@@ -201,6 +237,30 @@ export const StreamControlsBar: React.FC<StreamControlsBarProps> = ({ videoRef }
                   {activeStream ? 'Replace Movie' : 'Select Movie to Stream'}
                 </button>
               )}
+              {isDesktopEnvironment() && desktopRuntime?.ffmpeg.available && (
+                <div className="flex items-center gap-1.5">
+                  <select
+                    aria-label="FFmpeg compatibility strategy"
+                    value={conversionStrategy}
+                    onChange={(e) =>
+                      setConversionStrategy(e.target.value as ConversionStrategy)
+                    }
+                    className="rounded-lg border border-white/12 bg-[#0b0b11] px-2 py-1.5 text-[11px] text-zinc-200"
+                  >
+                    <option value="remux">Tier 3: Fast Remux MP4</option>
+                    <option value="audio_aac">Tier 3: Convert Audio → AAC</option>
+                    <option value="transcode_sdr">Tier 3: H.264 + AAC (SDR)</option>
+                    <option value="transcode_hdr">Tier 3: H.264 + AAC (HDR→SDR)</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => void handleDesktopPrepareAndStream()}
+                    className="inline-flex items-center gap-1 rounded-xl border border-violet-400/40 bg-violet-600/20 px-2.5 py-2 text-[11px] font-medium text-violet-100 hover:bg-violet-600/35"
+                  >
+                    Convert & Stream
+                  </button>
+                </div>
+              )}
             </>
           )}
 
@@ -322,6 +382,30 @@ export const StreamControlsBar: React.FC<StreamControlsBarProps> = ({ videoRef }
         </div>
       )}
 
+      {conversionJob && conversionJob.status === 'running' && (
+        <div className="mt-2.5 rounded-xl border border-violet-500/30 bg-violet-950/30 p-3 text-[11px] text-violet-100">
+          <div className="flex items-center justify-between gap-2">
+            <span>
+              Preparing browser-compatible MP4 ({conversionJob.strategy}) ·{' '}
+              {Math.round(conversionJob.progress * 100)}%
+              {conversionJob.etaSeconds !== null ? ` · ETA ~${conversionJob.etaSeconds}s` : ''}
+            </span>
+            <button
+              type="button"
+              onClick={() => void roomController.cancelModeBConversion(conversionJob.jobId)}
+              className="rounded-lg border border-white/15 px-2 py-0.5 text-[10px] hover:bg-white/10"
+            >
+              Cancel
+            </button>
+          </div>
+          <progress
+            max={100}
+            value={Math.round(conversionJob.progress * 100)}
+            className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full"
+          />
+        </div>
+      )}
+
       {snapshot.viewingMode === 'local_stream' && localMetadata && (
         <LocalCompatibilityAssistant
           onChooseAnotherMovie={() => fileInputRef.current?.click()}
@@ -342,6 +426,18 @@ export const StreamControlsBar: React.FC<StreamControlsBarProps> = ({ videoRef }
           }
         />
       )}
+      <DesktopCaptureModal
+        open={capturePickerOpen}
+        onClose={() => setCapturePickerOpen(false)}
+        onConfirm={(sourceId, includeAudio) => {
+          setCapturePickerOpen(false);
+          void roomController
+            .startScreenShare(preferredQuality, { sourceId, includeAudio })
+            .catch((err) => {
+              setErrorMsg(err instanceof Error ? err.message : 'Screen share failed.');
+            });
+        }}
+      />
     </div>
   );
 };

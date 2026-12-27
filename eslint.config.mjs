@@ -7,6 +7,9 @@ export default tseslint.config(
   {
     ignores: [
       '**/dist/**',
+      '**/renderer-dist/**',
+      '**/release/**',
+      'apps/desktop/vendor/**',
       '**/node_modules/**',
       'playwright-report/**',
       'test-results/**',
@@ -31,7 +34,15 @@ export default tseslint.config(
     },
   },
   {
-    files: ['apps/server/src/**/*.ts', 'packages/shared/src/**/*.ts', 'tests/**/*.ts'],
+    files: [
+      'apps/server/src/**/*.ts',
+      'packages/shared/src/**/*.ts',
+      'packages/media-engine/src/**/*.ts',
+      'apps/desktop/src/**/*.{ts,cts,mts}',
+      'apps/desktop/scripts/**/*.mjs',
+      'scripts/**/*.mjs',
+      'tests/**/*.ts',
+    ],
     languageOptions: {
       globals: globals.node,
     },

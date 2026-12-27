@@ -1,4 +1,8 @@
 import { create } from 'zustand';
+import type {
+  ConversionJobState,
+  DesktopRuntimeStatus,
+} from '@/lib/desktop/desktopBridge';
 import type { MediaDeviceOption } from '@/lib/webrtc/LocalMediaService';
 
 export type MediaStreamStage =
@@ -15,6 +19,8 @@ export type MediaStreamStage =
 interface MediaStoreState {
   cameraEnabled: boolean;
   micEnabled: boolean;
+  pushToTalkKeyHeld: boolean;
+  effectiveMicrophoneEnabled: boolean;
   localSpeaking: boolean;
   remoteSpeaking: boolean;
   cameras: MediaDeviceOption[];
@@ -31,9 +37,13 @@ interface MediaStoreState {
   screenShareAudioWarning: string | null;
   echoWarning: boolean;
   isDuckingActive: boolean;
+  desktopRuntime: DesktopRuntimeStatus | null;
+  conversionJob: ConversionJobState | null;
 
   setCameraEnabled: (enabled: boolean) => void;
   setMicEnabled: (enabled: boolean) => void;
+  setPushToTalkKeyHeld: (held: boolean) => void;
+  setEffectiveMicrophoneEnabled: (enabled: boolean) => void;
   setLocalSpeaking: (speaking: boolean) => void;
   setRemoteSpeaking: (speaking: boolean) => void;
   setDevices: (cameras: MediaDeviceOption[], microphones: MediaDeviceOption[]) => void;
@@ -49,12 +59,16 @@ interface MediaStoreState {
   setScreenShareAudioWarning: (msg: string | null) => void;
   setEchoWarning: (warn: boolean) => void;
   setIsDuckingActive: (active: boolean) => void;
+  setDesktopRuntime: (status: DesktopRuntimeStatus | null) => void;
+  setConversionJob: (job: ConversionJobState | null) => void;
   resetMediaStates: () => void;
 }
 
 export const useMediaStore = create<MediaStoreState>((set) => ({
   cameraEnabled: false,
   micEnabled: false,
+  pushToTalkKeyHeld: false,
+  effectiveMicrophoneEnabled: false,
   localSpeaking: false,
   remoteSpeaking: false,
   cameras: [],
@@ -71,9 +85,14 @@ export const useMediaStore = create<MediaStoreState>((set) => ({
   screenShareAudioWarning: null,
   echoWarning: false,
   isDuckingActive: false,
+  desktopRuntime: null,
+  conversionJob: null,
 
   setCameraEnabled: (cameraEnabled) => set({ cameraEnabled }),
   setMicEnabled: (micEnabled) => set({ micEnabled }),
+  setPushToTalkKeyHeld: (pushToTalkKeyHeld) => set({ pushToTalkKeyHeld }),
+  setEffectiveMicrophoneEnabled: (effectiveMicrophoneEnabled) =>
+    set({ effectiveMicrophoneEnabled }),
   setLocalSpeaking: (localSpeaking) => set({ localSpeaking }),
   setRemoteSpeaking: (remoteSpeaking) => set({ remoteSpeaking }),
   setDevices: (cameras, microphones) => set({ cameras, microphones }),
@@ -89,10 +108,14 @@ export const useMediaStore = create<MediaStoreState>((set) => ({
   setScreenShareAudioWarning: (screenShareAudioWarning) => set({ screenShareAudioWarning }),
   setEchoWarning: (echoWarning) => set({ echoWarning }),
   setIsDuckingActive: (isDuckingActive) => set({ isDuckingActive }),
+  setDesktopRuntime: (desktopRuntime) => set({ desktopRuntime }),
+  setConversionJob: (conversionJob) => set({ conversionJob }),
   resetMediaStates: () =>
     set({
       cameraEnabled: false,
       micEnabled: false,
+      pushToTalkKeyHeld: false,
+      effectiveMicrophoneEnabled: false,
       localSpeaking: false,
       remoteSpeaking: false,
       mediaError: null,
@@ -104,5 +127,6 @@ export const useMediaStore = create<MediaStoreState>((set) => ({
       streamStage: 'idle',
       screenShareAudioWarning: null,
       isDuckingActive: false,
+      conversionJob: null,
     }),
 }));

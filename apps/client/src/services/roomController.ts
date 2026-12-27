@@ -9,6 +9,19 @@ import {
   type StreamingQualityPreset,
   type ViewingMode,
 } from '@cinetogether/shared';
+import {
+  selectPlaybackEngine,
+  type PlaybackEngine,
+  type PlaybackEngineKind,
+} from '@cinetogether/media-engine';
+import {
+  getDesktopBridge,
+  type ConversionStrategy,
+  type DesktopRuntimeStatus,
+  type DesktopSettings,
+} from '@/lib/desktop/desktopBridge';
+import { BrowserPlaybackEngine } from '@/lib/playback/BrowserPlaybackEngine';
+import { NativeMpvPlaybackEngine } from '@/lib/playback/NativeMpvPlaybackEngine';
 import { checkVideoFileCompatibility } from '@/lib/media/capability';
 import {
   captureLocalVideoElementStream,
@@ -30,7 +43,10 @@ import {
   type WebcamQualityTarget,
 } from '@/lib/webrtc/LocalMediaService';
 import { PeerConnectionManager } from '@/lib/webrtc/PeerConnectionManager';
-import { getSocket } from '@/services/socketService';
+import {
+  configureSocketServerUrl,
+  getSocket,
+} from '@/services/socketService';
 import { useChatStore } from '@/stores/useChatStore';
 import { useDiagnosticsStore } from '@/stores/useDiagnosticsStore';
 import { useMediaStore } from '@/stores/useMediaStore';
@@ -52,12 +68,22 @@ function makeId(prefix = 'cmd'): string {
 class RoomController {
   readonly clockSync = new ClockSyncEngine(12);
   readonly localMedia = new LocalMediaService();
+  readonly browserEngine = new BrowserPlaybackEngine();
+  readonly nativeMpvEngine = new NativeMpvPlaybackEngine();
   readonly peerManager: PeerConnectionManager;
 
   private listenersBound = false;
+  private desktopInitialized = false;
   private clockSyncTimer: number | null = null;
   private statsTimer: number | null = null;
+  private overlaySyncTimer: number | null = null;
   private activeHashController: FullHashController | null = null;
+  private activeNativeHashJobId: string | null = null;
+  private nativeHashUnsubs: Array<() => void> = [];
+  private desktopUnsubs: Array<() => void> = [];
+  private overlayCanvas: HTMLCanvasElement | null = null;
+  private overlayLocalVideo: HTMLVideoElement | null = null;
+  private overlayRemoteVideo: HTMLVideoElement | null = null;
   private remoteCommStream: MediaStream | null = null;
   private remoteMediaStream: MediaStream | null = null;
   private outboundMediaStream: MediaStream | null = null;
@@ -196,6 +222,7 @@ class RoomController {
     });
 
     socket.on('disconnect', () => {
+      this.releasePushToTalk();
       const roomStore = useRoomStore.getState();
       if (roomStore.roomId) {
         roomStore.setConnectionStatus('reconnecting');
@@ -578,6 +605,7 @@ class RoomController {
   }
 
   cleanupAllResources(): void {
+    this.releasePushToTalk();
     if (this.clockSyncTimer !== null) {
       clearInterval(this.clockSyncTimer);
       this.clockSyncTimer = null;
@@ -586,13 +614,284 @@ class RoomController {
       clearInterval(this.statsTimer);
       this.statsTimer = null;
     }
+    this.stopNativeOverlaySync();
     this.cancelActiveMediaProbe();
     this.cancelFileHashing();
     this.stopOutboundMediaStreamOnly();
+    void this.nativeMpvEngine.destroy();
     this.localMedia.dispose();
     this.peerManager.closeAll();
     this.clockSync.reset();
     usePlaybackStore.getState().resetLocalMedia();
+  }
+
+  // ---------- Desktop Runtime & Native Playback Engine ----------
+
+  async initDesktopRuntime(): Promise<DesktopRuntimeStatus | null> {
+    const bridge = getDesktopBridge();
+    if (!bridge) return null;
+
+    const [status, settings] = await Promise.all([
+      bridge.getRuntimeStatus(),
+      bridge.getSettings(),
+    ]);
+    useMediaStore.getState().setDesktopRuntime(status);
+
+    configureSocketServerUrl(settings.serverUrl);
+    if (this.listenersBound) {
+      this.listenersBound = false;
+      this.bindSocketListeners();
+    }
+
+    if (!this.desktopInitialized) {
+      this.desktopInitialized = true;
+      const ui = useUiStore.getState();
+      ui.setPlaybackEnginePreference(settings.playbackEnginePreference);
+      ui.setHwdec(settings.hwdec);
+      ui.setHdrMode(settings.hdrMode);
+
+      this.desktopUnsubs.push(
+        bridge.onWindowFocusLost(() => {
+          this.releasePushToTalk();
+        }),
+        bridge.onConversionEvent((job) => {
+          useMediaStore.getState().setConversionJob(job);
+        }),
+        bridge.onOverlayAction((action) => {
+          this.handleDesktopOverlayAction(action);
+        }),
+      );
+    }
+
+    return status;
+  }
+
+  async refreshDesktopRuntime(): Promise<DesktopRuntimeStatus | null> {
+    const bridge = getDesktopBridge();
+    if (!bridge) return null;
+    const status = await bridge.getRuntimeStatus();
+    useMediaStore.getState().setDesktopRuntime(status);
+    return status;
+  }
+
+  async updateDesktopSettings(patch: Partial<DesktopSettings>): Promise<DesktopSettings | null> {
+    const bridge = getDesktopBridge();
+    if (!bridge) return null;
+    const next = await bridge.updateSettings(patch);
+    if (patch.serverUrl !== undefined) {
+      configureSocketServerUrl(next.serverUrl);
+      this.listenersBound = false;
+      this.bindSocketListeners();
+    }
+    await this.refreshDesktopRuntime();
+    return next;
+  }
+
+  getActivePlaybackEngine(): PlaybackEngine {
+    return usePlaybackStore.getState().activeEngine === 'native_mpv'
+      ? this.nativeMpvEngine
+      : this.browserEngine;
+  }
+
+  resolvePreferredEngine(): PlaybackEngineKind {
+    const runtime = useMediaStore.getState().desktopRuntime;
+    const pref = useUiStore.getState().playbackEnginePreference;
+    const decision = selectPlaybackEngine({
+      preference: pref,
+      nativeAvailable: Boolean(runtime?.isDesktop && runtime.mpv.available),
+      browserCapabilities: {
+        kind: 'browser',
+        available: true,
+        supportsHevc10Bit: false,
+        supportsAc3Dts: false,
+        supportsEmbeddedAssPgs: false,
+        supportsAudioTrackSwitching: false,
+        supportsSubDelay: false,
+        supportsAudioDelay: false,
+      },
+      nativeCapabilities: runtime?.nativeEngineCapabilities ?? {
+        kind: 'native_mpv',
+        available: false,
+        supportsHevc10Bit: false,
+        supportsAc3Dts: false,
+        supportsEmbeddedAssPgs: false,
+        supportsAudioTrackSwitching: false,
+        supportsSubDelay: false,
+        supportsAudioDelay: false,
+      },
+    });
+    return decision.chosen;
+  }
+
+  private handleDesktopOverlayAction(action: {
+    type: string;
+    participantId?: string;
+    deltaSec?: number;
+  }): void {
+    const snap = useRoomStore.getState().snapshot;
+    const pid = useRoomStore.getState().participantId;
+    const isHostNow = snap?.hostParticipantId === pid;
+    const canControl =
+      snap?.viewingMode === 'synchronized_local'
+        ? isHostNow || Boolean(snap.permissions.sharedPlaybackControls)
+        : false;
+
+    switch (action.type) {
+      case 'toggle_mic':
+        void this.toggleMicrophone();
+        break;
+      case 'toggle_cam':
+        void this.toggleCamera();
+        break;
+      case 'toggle_remote_mute':
+        if (action.participantId) {
+          const ui = useUiStore.getState();
+          ui.setParticipantMuted(
+            action.participantId,
+            !ui.participantMuted[action.participantId],
+          );
+        }
+        break;
+      case 'ptt_down':
+        this.setPushToTalkHeld(true);
+        break;
+      case 'ptt_up':
+        this.setPushToTalkHeld(false);
+        break;
+      case 'toggle_bubbles':
+        useUiStore.getState().toggleBubblesGloballyHidden();
+        break;
+      case 'toggle_play_pause':
+        if (canControl) {
+          const playing = usePlaybackStore.getState().authoritativeState?.isPlaying;
+          void this.sendPlaybackCommand({
+            action: playing ? 'pause' : 'play',
+            position: this.getActivePlaybackEngine().getCurrentTime(),
+          });
+        }
+        break;
+      case 'seek_delta':
+        if (canControl && typeof action.deltaSec === 'number') {
+          const eng = this.getActivePlaybackEngine();
+          const maxDur = eng.getDuration() || eng.getCurrentTime() + 15;
+          const next = Math.max(0, Math.min(maxDur, eng.getCurrentTime() + action.deltaSec));
+          void this.sendPlaybackCommand({ action: 'seek', position: next });
+        }
+        break;
+      case 'toggle_fullscreen':
+      case 'exit_fullscreen':
+        void getDesktopBridge()?.setFullscreenMode(action.type === 'toggle_fullscreen');
+        break;
+      default:
+        break;
+    }
+  }
+
+  private captureWebcamFrame(stream: MediaStream | null, isLocal: boolean): string | null {
+    if (!stream || stream.getVideoTracks().length === 0) return null;
+    try {
+      const video = isLocal
+        ? (this.overlayLocalVideo ??= document.createElement('video'))
+        : (this.overlayRemoteVideo ??= document.createElement('video'));
+      if (video.srcObject !== stream) {
+        video.srcObject = stream;
+        video.muted = true;
+        video.playsInline = true;
+        void video.play().catch(() => undefined);
+      }
+      if (video.readyState < 2 || video.videoWidth === 0) return null;
+      const canvas = (this.overlayCanvas ??= document.createElement('canvas'));
+      canvas.width = 160;
+      canvas.height = 160;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      const side = Math.min(vw, vh);
+      const sx = (vw - side) / 2;
+      const sy = (vh - side) / 2;
+      ctx.drawImage(video, sx, sy, side, side, 0, 0, 160, 160);
+      return canvas.toDataURL('image/webp', 0.65);
+    } catch {
+      return null;
+    }
+  }
+
+  startNativeOverlaySync(): void {
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+    void bridge.setOverlayVisible(true);
+    if (this.overlaySyncTimer !== null) return;
+
+    this.overlaySyncTimer = window.setInterval(() => {
+      const snap = useRoomStore.getState().snapshot;
+      const pid = useRoomStore.getState().participantId;
+      if (!snap || usePlaybackStore.getState().activeEngine !== 'native_mpv') {
+        this.stopNativeOverlaySync();
+        return;
+      }
+
+      const local = snap.participants.find((p) => p.id === pid);
+      const remote = snap.participants.find((p) => p.id !== pid) ?? null;
+      const media = useMediaStore.getState();
+      const ui = useUiStore.getState();
+      const pb = usePlaybackStore.getState();
+
+      bridge.syncOverlayState({
+        local: local
+          ? {
+              displayName: local.displayName,
+              cameraEnabled: media.cameraEnabled,
+              micEnabled: media.micEnabled,
+              effectiveMicEnabled: media.effectiveMicrophoneEnabled,
+              isSpeaking: media.localSpeaking,
+              pushToTalkEnabled: ui.pushToTalkEnabled,
+              pushToTalkKeyHeld: media.pushToTalkKeyHeld,
+              connected: local.connected,
+              mirror: ui.mirrorSelfPreview,
+              frameDataUrl: media.cameraEnabled
+                ? this.captureWebcamFrame(this.localMedia.getStream(), true)
+                : null,
+            }
+          : undefined,
+        remote: remote
+          ? {
+              id: remote.id,
+              displayName: remote.displayName,
+              cameraEnabled: remote.mediaState.cameraEnabled,
+              micEnabled: remote.mediaState.micEnabled,
+              isSpeaking: remote.mediaState.isSpeaking,
+              locallyMuted: Boolean(ui.participantMuted[remote.id]),
+              connected: remote.connected,
+              frameDataUrl: remote.mediaState.cameraEnabled
+                ? this.captureWebcamFrame(this.remoteCommStream, false)
+                : null,
+            }
+          : null,
+        playback: {
+          loaded: Boolean(pb.nativeFileHandleId),
+          isPlaying: pb.isLocallyPlaying,
+          currentTimeSec: pb.localCurrentTime,
+          durationSec: pb.localDuration,
+          playbackRate: pb.authoritativeState?.playbackRate ?? 1,
+          canControl:
+            snap.hostParticipantId === pid || Boolean(snap.permissions.sharedPlaybackControls),
+          title: pb.localMetadata?.fileName ?? null,
+        },
+        bubblesGloballyHidden: ui.bubblesGloballyHidden,
+        showSpeakingRing: ui.showSpeakingRing,
+      });
+    }, 66); // ~15 fps lightweight webcam preview sync only while native mpv overlay is open
+  }
+
+  stopNativeOverlaySync(): void {
+    if (this.overlaySyncTimer !== null) {
+      clearInterval(this.overlaySyncTimer);
+      this.overlaySyncTimer = null;
+    }
+    this.overlayLocalVideo = null;
+    this.overlayRemoteVideo = null;
+    void getDesktopBridge()?.setOverlayVisible(false);
   }
 
   // ---------- Viewing Modes & Permissions ----------
@@ -614,6 +913,11 @@ class RoomController {
     this.cancelActiveMediaProbe();
     this.cancelFileHashing();
     this.stopOutboundMediaStreamOnly();
+    this.stopNativeOverlaySync();
+    if (usePlaybackStore.getState().activeEngine === 'native_mpv') {
+      void this.nativeMpvEngine.destroy();
+      usePlaybackStore.getState().setActiveEngine('browser', null);
+    }
     this.peerManager.closeChannel('media', true);
     useMediaStore.getState().setMediaConnectionState('idle');
     useMediaStore.getState().setMediaIceState('idle');
@@ -654,6 +958,176 @@ class RoomController {
   }
 
   // ---------- Synchronized Local File Selection & 2-Stage Verification ----------
+
+  async pickAndSelectNativeMovieFile(): Promise<boolean> {
+    const bridge = getDesktopBridge();
+    const snap = useRoomStore.getState().snapshot;
+    if (!bridge || !snap) return false;
+
+    const picked = await bridge.pickMovieFile();
+    if (!picked) return false;
+
+    this.cancelActiveMediaProbe();
+    this.cancelFileHashing();
+
+    const myProbeSeq = this.probeSequence;
+    const mediaGen = snap.mediaGeneration;
+    const socket = getSocket();
+
+    usePlaybackStore.getState().setLocalMedia({
+      file: null,
+      objectUrl: null,
+      nativeFileHandleId: picked.handleId,
+      activeEngine: 'native_mpv',
+      metadata: {
+        fileName: picked.fileName,
+        fileSize: picked.fileSize,
+        mimeType: picked.mimeType,
+        duration: 0,
+        width: 0,
+        height: 0,
+        codecCompatible: true,
+        probeStatus: 'reading_metadata',
+        activeEngine: 'native_mpv',
+      },
+    });
+
+    socket.emit('media:readiness', {
+      mediaGeneration: mediaGen,
+      readiness: 'reading_metadata',
+    });
+
+    try {
+      const ui = useUiStore.getState();
+      const loadedMeta = await this.nativeMpvEngine.loadFile({
+        nativeFileHandleId: picked.handleId,
+        mediaGeneration: mediaGen,
+        hwdec: ui.hwdec,
+        hdrMode: ui.hdrMode,
+      });
+
+      const latest = useRoomStore.getState().snapshot;
+      if (this.probeSequence !== myProbeSeq || !latest || latest.mediaGeneration !== mediaGen) {
+        return true;
+      }
+
+      const st = this.nativeMpvEngine.getPlaybackState();
+      usePlaybackStore.getState().updateLocalMetadata(loadedMeta);
+      usePlaybackStore.getState().setActiveEngine('native_mpv', st.stats.activeDecoder);
+      usePlaybackStore.getState().setNativeTracks(st.audioTracks, st.subtitleTracks);
+      usePlaybackStore.getState().setNativeStats({
+        droppedFrames: st.stats.droppedFrames,
+        estimatedFps: st.stats.estimatedFps,
+        activeDecoder: st.stats.activeDecoder,
+      });
+      usePlaybackStore.getState().setPlaybackError(null, null);
+
+      this.startNativeOverlaySync();
+
+      socket.emit('media:file-metadata', { mediaGeneration: mediaGen, metadata: loadedMeta });
+      socket.emit('media:readiness', {
+        mediaGeneration: mediaGen,
+        readiness: 'verifying_file',
+      });
+
+      const quickHash = await bridge.computeQuickHash(picked.handleId);
+      if (this.probeSequence !== myProbeSeq) return true;
+
+      usePlaybackStore.getState().setLocalHashes({
+        quickHash,
+        fullHash: null,
+        progress: 0,
+        isHashing: true,
+        paused: false,
+      });
+
+      socket.emit('media:file-verification', {
+        mediaGeneration: mediaGen,
+        quickHash,
+        fullHash: null,
+        fullHashProgress: 0,
+      });
+
+      socket.emit('media:readiness', {
+        mediaGeneration: mediaGen,
+        readiness: 'ready',
+      });
+
+      // Stage 2: background native full SHA-256 hash
+      const jobId = makeId('nhash');
+      this.activeNativeHashJobId = jobId;
+      for (const u of this.nativeHashUnsubs) u();
+      let lastPct = -1;
+      const unsub = bridge.onFullHashEvent((ev) => {
+        if (ev.jobId !== jobId) return;
+        if (ev.type === 'progress' && ev.progress !== undefined) {
+          usePlaybackStore.getState().setLocalHashes({ progress: ev.progress, isHashing: true });
+          const pct = Math.floor(ev.progress * 10);
+          if (pct !== lastPct) {
+            lastPct = pct;
+            getSocket().emit('media:file-verification', {
+              mediaGeneration: mediaGen,
+              quickHash,
+              fullHash: null,
+              fullHashProgress: ev.progress,
+            });
+          }
+        } else if (ev.type === 'paused' || ev.type === 'resumed') {
+          usePlaybackStore.getState().setLocalHashes({ paused: ev.type === 'paused' });
+        } else if (ev.type === 'complete' && ev.hash) {
+          this.activeNativeHashJobId = null;
+          usePlaybackStore.getState().setLocalHashes({
+            fullHash: ev.hash,
+            progress: 1,
+            isHashing: false,
+            paused: false,
+          });
+          getSocket().emit('media:file-verification', {
+            mediaGeneration: mediaGen,
+            quickHash,
+            fullHash: ev.hash,
+            fullHashProgress: 1,
+          });
+        } else if (ev.type === 'cancelled' || ev.type === 'error') {
+          this.activeNativeHashJobId = null;
+          usePlaybackStore.getState().setLocalHashes({ isHashing: false, paused: false });
+        }
+      });
+      this.nativeHashUnsubs = [unsub];
+      await bridge.startFullHash(jobId, picked.handleId);
+      if (usePlaybackStore.getState().isLocallyPlaying) {
+        this.hashingPausedByPlayback = true;
+        await bridge.pauseFullHash(jobId);
+      }
+      return true;
+    } catch (err) {
+      if (this.probeSequence !== myProbeSeq) return true;
+      const msg = err instanceof Error ? err.message : 'Native mpv could not load this file.';
+      usePlaybackStore.getState().setPlaybackError(msg, 'MEDIA_VIDEO_DECODE_FAILED');
+      socket.emit('media:readiness', {
+        mediaGeneration: mediaGen,
+        readiness: 'error',
+        errorMessage: msg,
+      });
+      return true;
+    }
+  }
+
+  async addNativeSubtitleFile(): Promise<void> {
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+    const picked = await bridge.pickSubtitleFile();
+    if (!picked) return;
+    await this.nativeMpvEngine.addExternalSubtitle({
+      nativePathHandleId: picked.handleId,
+      label: picked.fileName,
+    });
+    const refreshed = await bridge.mpvGetTracks();
+    usePlaybackStore.getState().setNativeTracks(
+      refreshed.audioTracks,
+      refreshed.subtitleTracks,
+    );
+  }
 
   async retryLocalMovieProbe(): Promise<void> {
     const file = usePlaybackStore.getState().localFile;
@@ -892,21 +1366,33 @@ class RoomController {
       this.hashingPausedByPlayback = true;
       this.activeHashController.pause();
     }
+    if (this.activeNativeHashJobId) {
+      this.hashingPausedByPlayback = true;
+      void getDesktopBridge()?.pauseFullHash(this.activeNativeHashJobId);
+    }
   }
 
   resumeFileHashingIfPaused(): void {
-    if (
-      this.activeHashController &&
-      this.hashingPausedByPlayback &&
-      !usePlaybackStore.getState().nativePlaybackTest
-    ) {
+    if (usePlaybackStore.getState().nativePlaybackTest) return;
+    if (this.activeHashController && this.hashingPausedByPlayback) {
       this.hashingPausedByPlayback = false;
       this.activeHashController.resume();
+    }
+    if (this.activeNativeHashJobId && this.hashingPausedByPlayback) {
+      this.hashingPausedByPlayback = false;
+      void getDesktopBridge()?.resumeFullHash(this.activeNativeHashJobId);
     }
   }
 
   cancelFileHashing(): void {
     this.hashingPausedByPlayback = false;
+    if (this.activeNativeHashJobId) {
+      const id = this.activeNativeHashJobId;
+      this.activeNativeHashJobId = null;
+      void getDesktopBridge()?.cancelFullHash(id);
+      for (const u of this.nativeHashUnsubs) u();
+      this.nativeHashUnsubs = [];
+    }
     if (this.activeHashController) {
       this.activeHashController.cancel();
       this.activeHashController = null;
@@ -1069,37 +1555,78 @@ class RoomController {
     }
   }
 
+  syncEffectiveMicrophoneState(): void {
+    const mediaStore = useMediaStore.getState();
+    const pushToTalkEnabled = useUiStore.getState().pushToTalkEnabled;
+    const track = this.localMedia.getAudioTrack();
+    const microphoneAvailable = Boolean(track && track.readyState === 'live');
+    const effective =
+      microphoneAvailable &&
+      mediaStore.micEnabled &&
+      (!pushToTalkEnabled || mediaStore.pushToTalkKeyHeld);
+
+    this.localMedia.setMicrophoneMuted(!effective);
+    if (!effective && mediaStore.localSpeaking) {
+      mediaStore.setLocalSpeaking(false);
+    }
+    mediaStore.setEffectiveMicrophoneEnabled(effective);
+    this.emitParticipantMediaState();
+  }
+
+  setPushToTalkHeld(held: boolean): void {
+    const mediaStore = useMediaStore.getState();
+    if (mediaStore.pushToTalkKeyHeld === held) return;
+    mediaStore.setPushToTalkKeyHeld(held);
+    this.syncEffectiveMicrophoneState();
+  }
+
+  releasePushToTalk(): void {
+    if (useMediaStore.getState().pushToTalkKeyHeld) {
+      useMediaStore.getState().setPushToTalkKeyHeld(false);
+      this.syncEffectiveMicrophoneState();
+    }
+  }
+
+  setPushToTalkEnabled(enabled: boolean): void {
+    useUiStore.getState().setPushToTalkEnabled(enabled);
+    useMediaStore.getState().setPushToTalkKeyHeld(false);
+    this.syncEffectiveMicrophoneState();
+  }
+
   async toggleMicrophone(enable?: boolean): Promise<void> {
     const mediaStore = useMediaStore.getState();
     const next = enable ?? !mediaStore.micEnabled;
     mediaStore.setMediaError(null);
 
     if (!next) {
-      this.localMedia.setMicrophoneMuted(true);
       mediaStore.setMicEnabled(false);
-      mediaStore.setLocalSpeaking(false);
-      this.emitParticipantMediaState();
+      mediaStore.setPushToTalkKeyHeld(false);
+      this.syncEffectiveMicrophoneState();
       return;
     }
 
     try {
       const existing = this.localMedia.getAudioTrack();
       if (existing && existing.readyState === 'live') {
-        this.localMedia.setMicrophoneMuted(false);
         mediaStore.setMicEnabled(true);
-        this.emitParticipantMediaState();
+        this.syncEffectiveMicrophoneState();
         return;
       }
 
       const track = await this.localMedia.enableMicrophone({
         deviceId: mediaStore.selectedMicrophoneId || undefined,
         onSpeakingChange: (speaking) => {
-          useMediaStore.getState().setLocalSpeaking(speaking);
+          const ms = useMediaStore.getState();
+          const allowSpeak = ms.effectiveMicrophoneEnabled && speaking;
+          ms.setLocalSpeaking(allowSpeak);
           this.emitParticipantMediaState();
         },
         onEnded: () => {
-          useMediaStore.getState().setMicEnabled(false);
-          useMediaStore.getState().setLocalSpeaking(false);
+          const ms = useMediaStore.getState();
+          ms.setMicEnabled(false);
+          ms.setPushToTalkKeyHeld(false);
+          ms.setEffectiveMicrophoneEnabled(false);
+          ms.setLocalSpeaking(false);
           void this.peerManager.setTrack('communication', 'audio', null);
           this.emitParticipantMediaState();
         },
@@ -1113,10 +1640,11 @@ class RoomController {
       );
       mediaStore.setMicEnabled(true);
       await this.refreshDevices();
-      this.emitParticipantMediaState();
+      this.syncEffectiveMicrophoneState();
     } catch (err) {
       mediaStore.setMediaError(mapMediaErrorToMessage(err, 'microphone'));
       mediaStore.setMicEnabled(false);
+      mediaStore.setEffectiveMicrophoneEnabled(false);
     }
   }
 
@@ -1134,8 +1662,8 @@ class RoomController {
     const m = useMediaStore.getState();
     socket.emit('participant:media-state', {
       cameraEnabled: m.cameraEnabled,
-      micEnabled: m.micEnabled,
-      isSpeaking: m.localSpeaking,
+      micEnabled: m.effectiveMicrophoneEnabled,
+      isSpeaking: m.effectiveMicrophoneEnabled && m.localSpeaking,
     });
   }
 
@@ -1332,9 +1860,164 @@ class RoomController {
     await this.peerManager.applyVideoEncodingPreset('media', quality, customBps);
   }
 
+  async startModeBCompatibilityConversion(params: {
+    videoElement: HTMLVideoElement;
+    handleId: string;
+    strategy: ConversionStrategy;
+    quality: StreamingQualityPreset;
+    audioTrackIndex?: number;
+    subtitleTrackIndex?: number | null;
+  }): Promise<void> {
+    const bridge = getDesktopBridge();
+    if (!bridge) {
+      throw new Error('Local FFmpeg conversion is only available in CineTogether Desktop.');
+    }
+    const job = await bridge.ffmpegStartConversion({
+      handleId: params.handleId,
+      strategy: params.strategy,
+      audioTrackIndex: params.audioTrackIndex,
+      subtitleTrackIndex: params.subtitleTrackIndex,
+    });
+    if (job.status !== 'completed' || !job.outputHandleId) {
+      if (job.status === 'cancelled') return;
+      throw new Error(job.errorMessage || 'Local FFmpeg conversion failed.');
+    }
+    const url = await bridge.getConvertedFileUrl(job.outputHandleId);
+    if (!url) {
+      throw new Error('Converted local stream URL could not be resolved.');
+    }
+    await this.startLocalFileStreamFromUrl(
+      params.videoElement,
+      url,
+      job.outputFileName || 'Converted Movie',
+      params.quality,
+    );
+  }
+
+  async cancelModeBConversion(jobId: string): Promise<void> {
+    await getDesktopBridge()?.ffmpegCancelConversion(jobId);
+  }
+
+  async startLocalFileStreamFromUrl(
+    videoElement: HTMLVideoElement,
+    streamUrl: string,
+    title: string,
+    quality: StreamingQualityPreset,
+  ): Promise<void> {
+    const snap = useRoomStore.getState().snapshot;
+    if (!snap) return;
+
+    this.stopOutboundMediaStreamOnly();
+    useMediaStore.getState().setStreamStage('waiting_source');
+
+    videoElement.src = streamUrl;
+    await new Promise<void>((resolve, reject) => {
+      const cleanup = () => {
+        videoElement.removeEventListener('canplay', onReady);
+        videoElement.removeEventListener('error', onErr);
+      };
+      const onReady = () => {
+        cleanup();
+        resolve();
+      };
+      const onErr = () => {
+        cleanup();
+        reject(new Error('Converted local file failed browser validation.'));
+      };
+      videoElement.addEventListener('canplay', onReady);
+      videoElement.addEventListener('error', onErr);
+    });
+
+    const captureResult = await captureLocalVideoElementStream({
+      videoElement,
+      inspected: {
+        container: 'mp4',
+        mimeHint: 'video/mp4',
+        audioTracks: [{ index: 0, codec: 'AAC' }],
+        subtitleTracks: [],
+        warnings: [],
+      },
+      mediaGeneration: snap.mediaGeneration,
+    });
+
+    const outgoing = new MediaStream();
+    outgoing.addTrack(captureResult.videoTrack);
+    let hasAudio = captureResult.capturedStream.getAudioTracks().length > 0;
+    try {
+      const AudioCtx = window.AudioContext;
+      if (AudioCtx) {
+        let graph = this.streamAudioGraphs.get(videoElement);
+        if (!graph) {
+          const ctx = new AudioCtx();
+          const sourceNode = ctx.createMediaElementSource(videoElement);
+          const remoteDest = ctx.createMediaStreamDestination();
+          const monitorGain = ctx.createGain();
+          sourceNode.connect(remoteDest);
+          sourceNode.connect(monitorGain);
+          monitorGain.connect(ctx.destination);
+          graph = { ctx, sourceNode, monitorGain, remoteDest };
+          this.streamAudioGraphs.set(videoElement, graph);
+        }
+        if (graph.ctx.state === 'suspended') await graph.ctx.resume();
+        const ui = useUiStore.getState();
+        graph.monitorGain.gain.value = ui.movieMuted ? 0 : ui.movieVolume;
+        this.streamAudioCtx = graph.ctx;
+        this.streamSourceNode = graph.sourceNode;
+        this.streamMonitorGain = graph.monitorGain;
+        this.streamSourceElement = videoElement;
+        const routedAudio = graph.remoteDest.stream.getAudioTracks()[0];
+        if (routedAudio && hasAudio) outgoing.addTrack(routedAudio);
+      }
+    } catch {
+      const directAudio = captureResult.capturedStream.getAudioTracks()[0];
+      if (directAudio) {
+        outgoing.addTrack(directAudio);
+        hasAudio = true;
+      }
+    }
+
+    this.outboundMediaStream = outgoing;
+    useMediaStore.getState().setStreamStage('negotiating');
+    const res = await new Promise<AckResponse<{ activeStream: RoomSnapshot['activeStream'] }>>(
+      (resolve) => {
+        getSocket().emit(
+          'media:stream-start',
+          {
+            mediaGeneration: snap.mediaGeneration,
+            mode: 'local_stream',
+            quality,
+            hasAudio,
+            title,
+          },
+          resolve,
+        );
+      },
+    );
+
+    if (!res.ok || !res.data.activeStream) {
+      this.stopOutboundMediaStreamOnly();
+      useMediaStore.getState().setStreamStage('failed');
+      throw new Error(res.ok ? 'Failed to register converted stream.' : res.error.message);
+    }
+
+    const remote = selectRemoteParticipant(useRoomStore.getState());
+    if (remote && remote.connected) {
+      await this.peerManager.ensureChannel(
+        'media',
+        remote.id,
+        res.data.activeStream.mediaGeneration,
+        outgoing,
+      );
+      await this.applyMediaStreamQuality(quality);
+    }
+  }
+
   // ---------- Screen Sharing (Mode C) ----------
 
-  async startScreenShare(quality: StreamingQualityPreset): Promise<void> {
+  async startScreenShare(
+    quality: StreamingQualityPreset,
+    desktopOptions?: { sourceId?: string; includeAudio?: boolean },
+  ): Promise<void> {
     const snap = useRoomStore.getState().snapshot;
     if (!snap) return;
 
@@ -1342,11 +2025,21 @@ class RoomController {
       throw new Error('Screen sharing (getDisplayMedia) is not supported in this browser.');
     }
 
+    const bridge = getDesktopBridge();
+    if (bridge && desktopOptions?.sourceId) {
+      const confirmed = await bridge.confirmCaptureSource(desktopOptions.sourceId);
+      if (!confirmed) {
+        throw new Error('Screen sharing source confirmation failed.');
+      }
+    }
+
+    const wantAudio = desktopOptions?.includeAudio ?? true;
+
     // Invoke getDisplayMedia immediately while transient user activation is active,
     // using minimal standards-compliant constraints so tabs, windows, and screens remain selectable.
     const stream = await navigator.mediaDevices.getDisplayMedia({
       video: true,
-      audio: true,
+      audio: wantAudio,
     });
 
     if (useRoomStore.getState().snapshot?.viewingMode !== 'screen_share') {

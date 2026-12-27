@@ -1,0 +1,38 @@
+appId: app.cinetogether.desktop
+productName: CineTogether
+copyright: Copyright © 2026 CineTogether
+electronVersion: "45.8.2"
+npmRebuild: false
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**/*
+  - renderer-dist/**/*
+  - package.json
+extraResources:
+  - from: vendor/win32-x64
+    to: bin
+    filter:
+      - "**/*"
+asar: true
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  icon: build/icon.ico
+  artifactName: "${productName}-${version}-win-${arch}-${target}.${ext}"
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: CineTogether
+  uninstallDisplayName: CineTogether Desktop
+  perMachine: false
+portable:
+  artifactName: "${productName}-${version}-win-${arch}-portable.${ext}"
