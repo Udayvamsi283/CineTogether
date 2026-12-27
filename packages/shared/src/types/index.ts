@@ -89,6 +89,8 @@ export interface LocalMediaMetadata {
   audioDecodable?: boolean | 'unknown';
   probeStatus?: MediaProbeStatus;
   errorCode?: MediaErrorCode;
+  activeEngine?: 'browser' | 'native_mpv';
+  activeDecoder?: string;
 }
 
 export interface FileVerificationInfo {

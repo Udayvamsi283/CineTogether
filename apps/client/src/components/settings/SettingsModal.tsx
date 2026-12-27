@@ -12,7 +12,13 @@ import {
   Wifi,
 } from 'lucide-react';
 import { STREAMING_QUALITY_PRESETS, type StreamingQualityPreset } from '@cinetogether/shared';
+import type {
+  HardwareDecodingMode,
+  HdrOutputMode,
+  PlaybackEnginePreference,
+} from '@cinetogether/media-engine';
 import { ModalDialog } from '@/components/common/ModalDialog';
+import { isDesktopEnvironment } from '@/lib/desktop/desktopBridge';
 import { roomController } from '@/services/roomController';
 import { useDiagnosticsStore } from '@/stores/useDiagnosticsStore';
 import { useMediaStore } from '@/stores/useMediaStore';
@@ -30,7 +36,7 @@ type SettingsTab =
 
 const TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
   { id: 'general', label: 'General', icon: <Sliders className="h-3.5 w-3.5" /> },
-  { id: 'av', label: 'Video & Audio', icon: <Volume2 className="h-3.5 w-3.5" /> },
+  { id: 'av', label: 'Audio & Communication', icon: <Volume2 className="h-3.5 w-3.5" /> },
   { id: 'sync', label: 'Synchronization', icon: <RefreshCw className="h-3.5 w-3.5" /> },
   { id: 'streaming', label: 'Streaming', icon: <Video className="h-3.5 w-3.5" /> },
   { id: 'bubbles', label: 'Webcam Bubbles', icon: <Users className="h-3.5 w-3.5" /> },
@@ -42,6 +48,10 @@ export const SettingsModal: React.FC = () => {
   const setOpen = useUiStore((s) => s.setSettingsOpen);
   const [activeTab, setActiveTab] = useState<SettingsTab>('av');
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [serverUrlDraft, setServerUrlDraft] = useState('');
+
+  const desktopRuntime = useMediaStore((s) => s.desktopRuntime);
+  const [serverSavedMsg, setServerSavedMsg] = useState<string | null>(null);
 
   const snapshot = useRoomStore((s) => s.snapshot);
   const participantId = useRoomStore((s) => s.participantId);
@@ -126,8 +136,70 @@ export const SettingsModal: React.FC = () => {
                   <dd className="text-right font-mono text-zinc-200">F</dd>
                   <dt>Toggle Camera / Mic</dt>
                   <dd className="text-right font-mono text-zinc-200">C / V</dd>
+                  <dt>Push-to-Talk (when armed)</dt>
+                  <dd className="text-right font-mono text-zinc-200">Hold S</dd>
+                  <dt>Hide / Show Webcam Bubbles</dt>
+                  <dd className="text-right font-mono text-zinc-200">H</dd>
+                  <dt>Resize Hovered Bubble</dt>
+                  <dd className="text-right font-mono text-zinc-200">Ctrl + Scroll</dd>
                 </dl>
               </div>
+
+              {isDesktopEnvironment() && (
+                <div className="space-y-3 rounded-xl border border-white/8 bg-[#0b0b12] p-3.5">
+                  <p className="font-semibold text-zinc-200">Desktop Native Playback Preferences</p>
+                  <label className="flex items-center justify-between gap-3">
+                    <span>Playback Engine</span>
+                    <select
+                      value={ui.playbackEnginePreference}
+                      onChange={(e) => {
+                        const pref = e.target.value as PlaybackEnginePreference;
+                        ui.setPlaybackEnginePreference(pref);
+                        void roomController.updateDesktopSettings({
+                          playbackEnginePreference: pref,
+                        });
+                      }}
+                      className="rounded-lg border border-white/12 bg-[#12121b] px-2 py-1 text-zinc-100"
+                    >
+                      <option value="auto">Auto (Prefer Native mpv)</option>
+                      <option value="native_mpv">Native mpv</option>
+                      <option value="browser">Browser HTML5</option>
+                    </select>
+                  </label>
+                  <label className="flex items-center justify-between gap-3">
+                    <span>Hardware Decoding</span>
+                    <select
+                      value={ui.hwdec}
+                      onChange={(e) => {
+                        const hwdec = e.target.value as HardwareDecodingMode;
+                        ui.setHwdec(hwdec);
+                        void roomController.updateDesktopSettings({ hwdec });
+                      }}
+                      className="rounded-lg border border-white/12 bg-[#12121b] px-2 py-1 text-zinc-100"
+                    >
+                      <option value="auto-safe">Auto (Hardware Safe)</option>
+                      <option value="yes">Enabled (Force Hardware)</option>
+                      <option value="no">Disabled (Software Decode)</option>
+                    </select>
+                  </label>
+                  <label className="flex items-center justify-between gap-3">
+                    <span>HDR Output Preference</span>
+                    <select
+                      value={ui.hdrMode}
+                      onChange={(e) => {
+                        const hdrMode = e.target.value as HdrOutputMode;
+                        ui.setHdrMode(hdrMode);
+                        void roomController.updateDesktopSettings({ hdrMode });
+                      }}
+                      className="rounded-lg border border-white/12 bg-[#12121b] px-2 py-1 text-zinc-100"
+                    >
+                      <option value="auto">Auto</option>
+                      <option value="passthrough">Passthrough (HDR Display)</option>
+                      <option value="tonemap">Tone-map HDR → SDR</option>
+                    </select>
+                  </label>
+                </div>
+              )}
 
               <button
                 type="button"
@@ -259,6 +331,24 @@ export const SettingsModal: React.FC = () => {
                   />
                 </label>
               </div>
+
+              <label className="flex items-center justify-between gap-4 rounded-xl border border-violet-500/25 bg-violet-500/8 px-3.5 py-2.5">
+                <div>
+                  <span className="block font-medium text-zinc-100">
+                    Movie Mode Microphone (Push-to-Talk)
+                  </span>
+                  <span className="text-[11px] text-zinc-400">
+                    Keep your microphone muted while watching movies. Press and hold S to speak,
+                    and release S to mute automatically.
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  data-testid="push-to-talk-toggle"
+                  checked={ui.pushToTalkEnabled}
+                  onChange={(e) => roomController.setPushToTalkEnabled(e.target.checked)}
+                />
+              </label>
 
               <label className="flex items-center justify-between rounded-xl border border-white/8 bg-[#0b0b12] px-3.5 py-2.5">
                 <div>
@@ -502,6 +592,15 @@ export const SettingsModal: React.FC = () => {
                 />
               </label>
 
+              <label className="flex items-center justify-between rounded-xl border border-white/8 bg-[#0b0b12] px-3.5 py-2.5">
+                <span>Hide All Webcam Bubbles (Shortcut: H)</span>
+                <input
+                  type="checkbox"
+                  checked={ui.bubblesGloballyHidden}
+                  onChange={(e) => ui.setBubblesGloballyHidden(e.target.checked)}
+                />
+              </label>
+
               <button
                 type="button"
                 onClick={() => ui.resetBubblePositions()}
@@ -579,6 +678,48 @@ export const SettingsModal: React.FC = () => {
                   onChange={(e) => void roomController.setForceTurnRelay(e.target.checked)}
                 />
               </label>
+
+              {isDesktopEnvironment() && (
+                <div className="space-y-2 rounded-xl border border-white/8 bg-[#0b0b12] p-3.5">
+                  <label htmlFor="settings-server-url" className="block font-medium text-zinc-200">
+                    Signaling Server URL (Render or Local Dev)
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      id="settings-server-url"
+                      type="url"
+                      placeholder={desktopRuntime?.serverUrl || 'https://your-service.onrender.com'}
+                      value={serverUrlDraft || desktopRuntime?.serverUrl || ''}
+                      onChange={(e) => setServerUrlDraft(e.target.value)}
+                      className="flex-1 rounded-xl border border-white/10 bg-[#08080e] px-3 py-1.5 text-zinc-100"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void roomController
+                          .updateDesktopSettings({
+                            serverUrl: serverUrlDraft || desktopRuntime?.serverUrl,
+                          })
+                          .then(() => {
+                            setServerSavedMsg('Server URL updated.');
+                            window.setTimeout(() => setServerSavedMsg(null), 2500);
+                          })
+                          .catch((err) => {
+                            setServerSavedMsg(
+                              err instanceof Error ? err.message : 'Invalid URL.',
+                            );
+                          });
+                      }}
+                      className="rounded-xl bg-violet-600 px-3 py-1.5 font-semibold text-white hover:bg-violet-500"
+                    >
+                      Save
+                    </button>
+                  </div>
+                  {serverSavedMsg && (
+                    <p className="text-[11px] text-violet-300">{serverSavedMsg}</p>
+                  )}
+                </div>
+              )}
 
               <p className="text-[11px] leading-relaxed text-zinc-400">
                 If direct peer-to-peer fails across different internet networks or symmetric NAT,

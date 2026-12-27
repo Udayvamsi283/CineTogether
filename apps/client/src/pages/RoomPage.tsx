@@ -26,8 +26,16 @@ import { BrandLogo } from '@/components/common/BrandLogo';
 import { MoviePlayer } from '@/components/player/MoviePlayer';
 import { DiagnosticsDrawer } from '@/components/room/DiagnosticsDrawer';
 import { SettingsModal } from '@/components/settings/SettingsModal';
+import { DesktopCaptureModal } from '@/components/streaming/DesktopCaptureModal';
+import { FullscreenCommsToolbar } from '@/components/webcam/FullscreenCommsToolbar';
 import { WebcamBubbleLayer } from '@/components/webcam/WebcamBubbleLayer';
+import { isDesktopEnvironment } from '@/lib/desktop/desktopBridge';
 import { detectBrowserCapabilities } from '@/lib/media/capability';
+import {
+  handleTheatreKeyDown,
+  handleTheatreKeyUp,
+  isEditableEventTarget,
+} from '@/lib/playback/shortcutController';
 import { roomController } from '@/services/roomController';
 import { useChatStore } from '@/stores/useChatStore';
 import { useMediaStore } from '@/stores/useMediaStore';
@@ -43,6 +51,9 @@ export const RoomPage: React.FC = () => {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [toolbarError, setToolbarError] = useState<string | null>(null);
+  const [desktopCaptureOpen, setDesktopCaptureOpen] = useState(false);
+  const [bubbleToast, setBubbleToast] = useState<string | null>(null);
+  const bubbleToastTimerRef = useRef<number | null>(null);
 
   const snapshot = useRoomStore((s) => s.snapshot);
   const participantId = useRoomStore((s) => s.participantId);
@@ -52,7 +63,10 @@ export const RoomPage: React.FC = () => {
 
   const cameraEnabled = useMediaStore((s) => s.cameraEnabled);
   const micEnabled = useMediaStore((s) => s.micEnabled);
+  const effectiveMicEnabled = useMediaStore((s) => s.effectiveMicrophoneEnabled);
+  const pushToTalkKeyHeld = useMediaStore((s) => s.pushToTalkKeyHeld);
   const mediaError = useMediaStore((s) => s.mediaError);
+  const pushToTalkEnabled = useUiStore((s) => s.pushToTalkEnabled);
   const commConnectionState = useMediaStore((s) => s.commConnectionState);
   const mediaConnectionState = useMediaStore((s) => s.mediaConnectionState);
   const commIceState = useMediaStore((s) => s.commIceState);
@@ -100,87 +114,135 @@ export const RoomPage: React.FC = () => {
     }
   };
 
-  // Global theatre keyboard shortcuts (suppressed inside editable controls)
+  // Centralized theatre & communication keyboard shortcuts (including Hold S PTT and H bubble toggle)
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
-      ) {
-        return;
+    const showBubbleToast = (msg: string) => {
+      setBubbleToast(msg);
+      if (bubbleToastTimerRef.current !== null) {
+        window.clearTimeout(bubbleToastTimerRef.current);
       }
-      if (useUiStore.getState().settingsOpen) return;
+      bubbleToastTimerRef.current = window.setTimeout(() => {
+        setBubbleToast(null);
+      }, 1500);
+    };
 
+    const onKeyDown = (e: KeyboardEvent) => {
       const snap = useRoomStore.getState().snapshot;
       const pid = useRoomStore.getState().participantId;
-      const isNativeTest = usePlaybackStore.getState().nativePlaybackTest;
-      if (isNativeTest) return;
       const isHostNow = snap?.hostParticipantId === pid;
       const canControl =
         snap?.viewingMode === 'synchronized_local'
           ? isHostNow || Boolean(snap.permissions.sharedPlaybackControls)
           : snap?.viewingMode === 'local_stream' && isHostNow;
 
+      const engine = roomController.getActivePlaybackEngine();
       const video = videoRef.current;
-      const key = e.key.toLowerCase();
 
-      if (e.code === 'Space') {
-        if (!canControl) return;
+      const handled = handleTheatreKeyDown(
+        e,
+        {
+          isEditableTarget: isEditableEventTarget(e.target),
+          isComposing: e.isComposing,
+          isSettingsOpen: useUiStore.getState().settingsOpen,
+          isNativePlaybackTest: usePlaybackStore.getState().nativePlaybackTest,
+          pushToTalkEnabled: useUiStore.getState().pushToTalkEnabled,
+          canControlPlayback: canControl,
+          isStreamMode: snap?.viewingMode === 'local_stream',
+        },
+        {
+          onPlayPause: () => {
+            if (snap?.viewingMode === 'local_stream' && video) {
+              if (video.paused) void video.play();
+              else video.pause();
+            } else {
+              const playing = usePlaybackStore.getState().authoritativeState?.isPlaying;
+              void roomController.sendPlaybackCommand({
+                action: playing ? 'pause' : 'play',
+                position: engine.getCurrentTime(),
+              });
+            }
+          },
+          onSeekDelta: (deltaSec) => {
+            if (snap?.viewingMode === 'local_stream' && video) {
+              const maxDur = Number.isFinite(video.duration)
+                ? video.duration
+                : video.currentTime + Math.abs(deltaSec);
+              video.currentTime = Math.max(0, Math.min(maxDur, video.currentTime + deltaSec));
+            } else {
+              const cur = engine.getCurrentTime();
+              const dur = engine.getDuration();
+              const maxDur = dur > 0 ? dur : cur + Math.abs(deltaSec);
+              const next = Math.max(0, Math.min(maxDur, cur + deltaSec));
+              void roomController.sendPlaybackCommand({ action: 'seek', position: next });
+            }
+          },
+          onVolumeDelta: (delta) => {
+            const ui = useUiStore.getState();
+            if (delta > 0) ui.setMovieMuted(false);
+            ui.setMovieVolume(Math.max(0, Math.min(1, ui.movieVolume + delta)));
+          },
+          onToggleFullscreen: () => {
+            void toggleFullscreen();
+          },
+          onToggleMovieMute: () => {
+            const ui = useUiStore.getState();
+            ui.setMovieMuted(!ui.movieMuted);
+          },
+          onToggleCamera: () => {
+            void roomController.toggleCamera();
+          },
+          onToggleMicrophone: () => {
+            void roomController.toggleMicrophone();
+          },
+          onToggleBubblesHidden: () => {
+            const nextHidden = useUiStore.getState().toggleBubblesGloballyHidden();
+            showBubbleToast(
+              nextHidden ? 'Webcam bubbles hidden' : 'Webcam bubbles restored',
+            );
+          },
+          onPushToTalkPress: () => {
+            roomController.setPushToTalkHeld(true);
+          },
+          onPushToTalkRelease: () => {
+            roomController.releasePushToTalk();
+          },
+        },
+      );
+
+      if (handled) {
         e.preventDefault();
-        if (snap?.viewingMode === 'local_stream' && video) {
-          if (video.paused) void video.play();
-          else video.pause();
-        } else {
-          const playing = usePlaybackStore.getState().authoritativeState?.isPlaying;
-          void roomController.sendPlaybackCommand({
-            action: playing ? 'pause' : 'play',
-            position: video?.currentTime ?? 0,
-          });
-        }
-      } else if (e.key === 'ArrowLeft') {
-        if (!canControl || !video) return;
-        e.preventDefault();
-        const next = Math.max(0, video.currentTime - 10);
-        if (snap?.viewingMode === 'local_stream') video.currentTime = next;
-        else void roomController.sendPlaybackCommand({ action: 'seek', position: next });
-      } else if (e.key === 'ArrowRight') {
-        if (!canControl || !video) return;
-        e.preventDefault();
-        const maxDur = Number.isFinite(video.duration) ? video.duration : video.currentTime + 10;
-        const next = Math.min(maxDur, video.currentTime + 10);
-        if (snap?.viewingMode === 'local_stream') video.currentTime = next;
-        else void roomController.sendPlaybackCommand({ action: 'seek', position: next });
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        const ui = useUiStore.getState();
-        ui.setMovieMuted(false);
-        ui.setMovieVolume(Math.min(1, ui.movieVolume + 0.08));
-      } else if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        const ui = useUiStore.getState();
-        ui.setMovieVolume(Math.max(0, ui.movieVolume - 0.08));
-      } else if (key === 'f') {
-        e.preventDefault();
-        void toggleFullscreen();
-      } else if (key === 'm') {
-        e.preventDefault();
-        const ui = useUiStore.getState();
-        ui.setMovieMuted(!ui.movieMuted);
-      } else if (key === 'c') {
-        e.preventDefault();
-        void roomController.toggleCamera();
-      } else if (key === 'v') {
-        e.preventDefault();
-        void roomController.toggleMicrophone();
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      handleTheatreKeyUp(e, useUiStore.getState().pushToTalkEnabled, () => {
+        roomController.releasePushToTalk();
+      });
+    };
+
+    const onSafetyRelease = () => {
+      roomController.releasePushToTalk();
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        roomController.releasePushToTalk();
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onSafetyRelease);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onSafetyRelease);
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (bubbleToastTimerRef.current !== null) {
+        window.clearTimeout(bubbleToastTimerRef.current);
+      }
+    };
   }, []);
 
   if (!snapshot) return null;
@@ -388,6 +450,22 @@ export const RoomPage: React.FC = () => {
           {/* Floating Draggable & Resizable Circular Webcam Bubbles */}
           <WebcamBubbleLayer containerRef={theatreRef} />
 
+          {/* Floating Fullscreen / Theatre Communication Toolbar (auto-hides after 3s inactivity) */}
+          <FullscreenCommsToolbar
+            active={isFullscreen || theatreMode}
+            containerRef={theatreRef}
+          />
+
+          {/* Subtle temporary H-shortcut bubble toggle toast */}
+          {bubbleToast && (
+            <div
+              data-testid="bubble-visibility-toast"
+              className="pointer-events-none absolute bottom-20 right-6 z-40 rounded-full border border-white/15 bg-black/75 px-3 py-1 text-[11px] font-medium text-zinc-200 backdrop-blur-md"
+            >
+              {bubbleToast}
+            </div>
+          )}
+
           {/* Floating Reaction Bursts */}
           <div className="pointer-events-none absolute bottom-20 left-6 z-30 flex flex-col gap-1.5">
             <AnimatePresence>
@@ -468,19 +546,33 @@ export const RoomPage: React.FC = () => {
             onClick={() => void roomController.toggleMicrophone()}
             aria-label={micEnabled ? 'Mute microphone' : 'Unmute microphone'}
             aria-pressed={micEnabled}
-            title="Toggle Microphone (V)"
+            title={
+              pushToTalkEnabled
+                ? 'Push-to-Talk Mode: Click to arm mic, hold S to speak'
+                : 'Toggle Microphone (V)'
+            }
             className={`inline-flex h-10 items-center gap-2 rounded-xl px-3.5 text-xs font-medium transition ${
-              micEnabled
-                ? 'bg-white/10 text-zinc-100 hover:bg-white/15'
-                : 'border border-rose-500/35 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25'
+              effectiveMicEnabled
+                ? 'bg-emerald-500/20 text-emerald-100 ring-1 ring-emerald-400/40 hover:bg-emerald-500/30'
+                : micEnabled && pushToTalkEnabled
+                  ? 'border border-amber-500/35 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                  : 'border border-rose-500/35 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25'
             }`}
           >
-            {micEnabled ? (
+            {effectiveMicEnabled ? (
               <Mic className="h-4 w-4 text-emerald-400" aria-hidden="true" />
             ) : (
               <MicOff className="h-4 w-4" aria-hidden="true" />
             )}
-            <span className="hidden md:inline">{micEnabled ? 'Mic On' : 'Mic Muted'}</span>
+            <span className="hidden md:inline">
+              {effectiveMicEnabled
+                ? pushToTalkEnabled && pushToTalkKeyHeld
+                  ? 'Speaking (S)'
+                  : 'Mic On'
+                : micEnabled && pushToTalkEnabled
+                  ? 'Hold S to Speak'
+                  : 'Mic Muted'}
+            </span>
           </button>
 
           <button
@@ -513,7 +605,16 @@ export const RoomPage: React.FC = () => {
               snapshot.viewingMode === 'idle' ||
               (snapshot.viewingMode === 'local_stream' && !isHost)
             }
-            onClick={() => toolbarFileInputRef.current?.click()}
+            onClick={() => {
+              if (
+                snapshot.viewingMode === 'synchronized_local' &&
+                roomController.resolvePreferredEngine() === 'native_mpv'
+              ) {
+                void roomController.pickAndSelectNativeMovieFile();
+                return;
+              }
+              toolbarFileInputRef.current?.click();
+            }}
             title="Select a local movie file"
             className="inline-flex h-10 items-center gap-2 rounded-xl border border-white/10 bg-white/5 px-3 text-xs font-medium text-zinc-200 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"
           >
@@ -546,6 +647,10 @@ export const RoomPage: React.FC = () => {
             type="button"
             disabled={!caps.getDisplayMedia || (!isHost && snapshot.viewingMode !== 'screen_share')}
             onClick={() => {
+              if (isDesktopEnvironment()) {
+                setDesktopCaptureOpen(true);
+                return;
+              }
               void roomController
                 .startScreenShare(useUiStore.getState().preferredStreamQuality)
                 .catch((err) => {
@@ -633,6 +738,23 @@ export const RoomPage: React.FC = () => {
       </footer>
 
       <SettingsModal />
+      <DesktopCaptureModal
+        open={desktopCaptureOpen}
+        onClose={() => setDesktopCaptureOpen(false)}
+        onConfirm={(sourceId, includeAudio) => {
+          setDesktopCaptureOpen(false);
+          void roomController
+            .startScreenShare(useUiStore.getState().preferredStreamQuality, {
+              sourceId,
+              includeAudio,
+            })
+            .catch((err) => {
+              setToolbarError(
+                err instanceof Error ? err.message : 'Desktop screen sharing failed.',
+              );
+            });
+        }}
+      />
     </div>
   );
 };

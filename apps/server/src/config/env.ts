@@ -51,6 +51,10 @@ const envSchema = z.object({
   METERED_CACHE_TTL_SECONDS: z.coerce.number().int().min(30).max(3600).default(300),
   METERED_FETCH_TIMEOUT_MS: z.coerce.number().int().min(1000).max(15000).default(5000),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
+  ALLOW_DESKTOP_ORIGIN: z
+    .string()
+    .optional()
+    .transform((v) => v !== 'false' && v !== '0'),
   TRUST_PROXY: z
     .string()
     .optional()

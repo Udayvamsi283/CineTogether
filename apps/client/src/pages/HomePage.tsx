@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  Download,
   Film,
   Lock,
   MonitorUp,
@@ -10,11 +12,13 @@ import {
   Sparkles,
   Users,
   Video,
-  AlertTriangle,
 } from 'lucide-react';
 import { BrandLogo } from '@/components/common/BrandLogo';
+import { isDesktopEnvironment } from '@/lib/desktop/desktopBridge';
 import { detectBrowserCapabilities } from '@/lib/media/capability';
 import { roomController } from '@/services/roomController';
+import { getApiBaseUrl } from '@/services/socketService';
+import { useMediaStore } from '@/stores/useMediaStore';
 import { useRoomStore } from '@/stores/useRoomStore';
 import { useUiStore } from '@/stores/useUiStore';
 
@@ -62,15 +66,18 @@ export const HomePage: React.FC = () => {
   } | null>(null);
 
   const browserCaps = useMemo(() => detectBrowserCapabilities(), []);
+  const desktopRuntime = useMediaStore((s) => s.desktopRuntime);
+  const inDesktop = isDesktopEnvironment();
 
   useEffect(() => {
-    fetch('/api/capabilities')
+    const base = getApiBaseUrl();
+    fetch(`${base}/api/capabilities`)
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (data) setServerCapabilities(data);
       })
       .catch(() => undefined);
-  }, []);
+  }, [desktopRuntime?.serverUrl]);
 
   const handleCreateRoom = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -134,8 +141,27 @@ export const HomePage: React.FC = () => {
   return (
     <div className="min-h-screen bg-[#09090d] text-zinc-100">
       <header className="mx-auto flex max-w-6xl items-center justify-between px-6 py-5">
-        <BrandLogo size="md" />
+        <div className="flex items-center gap-3">
+          <BrandLogo size="md" />
+          <span className="rounded-full border border-violet-500/30 bg-violet-500/12 px-2.5 py-0.5 text-[11px] font-medium text-violet-200">
+            {inDesktop ? 'Desktop Edition (Windows)' : 'Web Edition'}
+          </span>
+        </div>
         <div className="flex items-center gap-3 text-xs text-zinc-400">
+          {inDesktop && desktopRuntime && (
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 ${
+                desktopRuntime.mpv.available
+                  ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300'
+                  : 'border-amber-500/25 bg-amber-500/10 text-amber-300'
+              }`}
+              title={desktopRuntime.mpv.blockedReason || desktopRuntime.mpv.version || ''}
+            >
+              {desktopRuntime.mpv.available
+                ? 'Native mpv Ready'
+                : 'mpv Unavailable (Browser Fallback)'}
+            </span>
+          )}
           <span
             className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 ${
               browserCaps.webrtc && browserCaps.secureContext
@@ -146,7 +172,7 @@ export const HomePage: React.FC = () => {
             {browserCaps.webrtc && browserCaps.secureContext ? (
               <>
                 <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                Browser Ready (WebRTC)
+                WebRTC Ready
               </>
             ) : (
               <>
@@ -211,6 +237,25 @@ export const HomePage: React.FC = () => {
                 </p>
               </div>
             </div>
+
+            {!inDesktop && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-violet-500/25 bg-violet-950/20 p-4 text-xs">
+                <div>
+                  <p className="font-semibold text-violet-200">
+                    Watching 10-bit HEVC MKV, Dolby/DTS, or ASS/PGS files?
+                  </p>
+                  <p className="mt-1 text-zinc-400">
+                    Use <strong className="text-zinc-200">CineTogether Desktop for Windows</strong>{' '}
+                    (bundled native mpv + FFmpeg) to play virtually any movie format locally without
+                    converting first. Web users can still watch MP4/WebM natively or join mixed rooms.
+                  </p>
+                </div>
+                <span className="inline-flex items-center gap-1.5 rounded-xl border border-violet-400/35 bg-violet-600/25 px-3 py-2 font-medium text-violet-100">
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  Windows Installer (V2.0)
+                </span>
+              </div>
+            )}
 
             <div className="rounded-xl border border-white/8 bg-[#101017] p-4 text-xs leading-relaxed text-zinc-400">
               <div className="flex items-start gap-2.5">

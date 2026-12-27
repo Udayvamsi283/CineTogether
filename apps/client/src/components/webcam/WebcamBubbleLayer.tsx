@@ -23,11 +23,15 @@ export const WebcamBubbleLayer: React.FC<WebcamBubbleLayerProps> = ({ containerR
   const remoteParticipant = useRoomStore(selectRemoteParticipant);
   const cameraEnabled = useMediaStore((s) => s.cameraEnabled);
   const micEnabled = useMediaStore((s) => s.micEnabled);
+  const effectiveMicEnabled = useMediaStore((s) => s.effectiveMicrophoneEnabled);
+  const pushToTalkKeyHeld = useMediaStore((s) => s.pushToTalkKeyHeld);
   const localSpeaking = useMediaStore((s) => s.localSpeaking);
 
+  const pushToTalkEnabled = useUiStore((s) => s.pushToTalkEnabled);
   const mirrorSelfPreview = useUiStore((s) => s.mirrorSelfPreview);
   const showSpeakingRing = useUiStore((s) => s.showSpeakingRing);
   const hideSelfBubble = useUiStore((s) => s.hideSelfBubble);
+  const bubblesGloballyHidden = useUiStore((s) => s.bubblesGloballyHidden);
   const hiddenBubbleIds = useUiStore((s) => s.hiddenBubbleIds);
   const minimizedBubbleIds = useUiStore((s) => s.minimizedBubbleIds);
   const bubblePositions = useUiStore((s) => s.bubblePositions);
@@ -39,6 +43,7 @@ export const WebcamBubbleLayer: React.FC<WebcamBubbleLayerProps> = ({ containerR
   const setBubbleHidden = useUiStore((s) => s.setBubbleHidden);
   const setBubbleMinimized = useUiStore((s) => s.setBubbleMinimized);
   const setHideSelfBubble = useUiStore((s) => s.setHideSelfBubble);
+  const setParticipantMuted = useUiStore((s) => s.setParticipantMuted);
 
   const [bounds, setBounds] = useState<ContainerBounds>({ width: 960, height: 540 });
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(() =>
@@ -75,10 +80,19 @@ export const WebcamBubbleLayer: React.FC<WebcamBubbleLayerProps> = ({ containerR
   const localHidden = hideSelfBubble || Boolean(hiddenBubbleIds.self);
   const remoteHidden = Boolean(remoteParticipant && hiddenBubbleIds[remoteParticipant.id]);
 
+  // Note: When bubblesGloballyHidden (H shortcut) is active, visual bubbles are hidden ONLY;
+  // remote audio remains live via HiddenRemoteAudio, camera/mic stay active, and individual state is preserved.
+  const showVisualLocal = Boolean(localParticipant && !localHidden && !bubblesGloballyHidden);
+  const showVisualRemote = Boolean(remoteParticipant && !remoteHidden && !bubblesGloballyHidden);
+
   return (
-    <div className="pointer-events-none absolute inset-0 overflow-hidden">
-      {/* Restore hidden bubbles pill */}
-      {(localHidden || remoteHidden) && (
+    <div
+      data-testid="webcam-bubble-layer"
+      data-bubbles-hidden={bubblesGloballyHidden ? 'true' : 'false'}
+      className="pointer-events-none absolute inset-0 overflow-hidden"
+    >
+      {/* Restore individually hidden bubbles pill (only shown when visual layer is visible) */}
+      {!bubblesGloballyHidden && (localHidden || remoteHidden) && (
         <div className="pointer-events-auto absolute right-4 top-14 z-30 flex items-center gap-2">
           {localHidden && localParticipant && (
             <button
@@ -106,13 +120,16 @@ export const WebcamBubbleLayer: React.FC<WebcamBubbleLayerProps> = ({ containerR
         </div>
       )}
 
-      {localParticipant && !localHidden && (
+      {showVisualLocal && localParticipant && (
         <WebcamBubble
           id="self"
           displayName={localParticipant.displayName}
           isLocal
           cameraEnabled={cameraEnabled}
           micEnabled={micEnabled}
+          effectiveMicEnabled={effectiveMicEnabled}
+          pushToTalkEnabled={pushToTalkEnabled}
+          pushToTalkKeyHeld={pushToTalkKeyHeld}
           isSpeaking={localSpeaking}
           showSpeakingRing={showSpeakingRing}
           connected={localParticipant.connected}
@@ -128,10 +145,11 @@ export const WebcamBubbleLayer: React.FC<WebcamBubbleLayerProps> = ({ containerR
           onToggleMinimize={() =>
             setBubbleMinimized('self', !minimizedBubbleIds.self)
           }
+          onToggleLocalMic={() => void roomController.toggleMicrophone()}
         />
       )}
 
-      {remoteParticipant && !remoteHidden && (
+      {showVisualRemote && remoteParticipant && (
         <WebcamBubble
           id={remoteParticipant.id}
           displayName={remoteParticipant.displayName}
@@ -158,11 +176,17 @@ export const WebcamBubbleLayer: React.FC<WebcamBubbleLayerProps> = ({ containerR
               !minimizedBubbleIds[remoteParticipant.id],
             )
           }
+          onToggleRemoteMute={() =>
+            setParticipantMuted(
+              remoteParticipant.id,
+              !participantMuted[remoteParticipant.id],
+            )
+          }
         />
       )}
 
-      {/* Keep remote audio active even if remote bubble is hidden */}
-      {remoteParticipant && remoteHidden && (
+      {/* Keep remote audio active whenever remote bubble is hidden individually OR globally via H */}
+      {remoteParticipant && (remoteHidden || bubblesGloballyHidden) && (
         <HiddenRemoteAudio
           stream={remoteStream}
           volume={voiceVolume * (participantVolumes[remoteParticipant.id] ?? 1)}

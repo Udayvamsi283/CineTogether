@@ -1,0 +1,27 @@
+{
+  "name": "@cinetogether/desktop",
+  "version": "2.0.0",
+  "private": true,
+  "description": "CineTogether Desktop (Windows Electron + native mpv & FFmpeg engine)",
+  "author": "CineTogether",
+  "license": "MIT",
+  "type": "module",
+  "main": "dist/main/main.js",
+  "scripts": {
+    "build:ts": "tsc -p tsconfig.json",
+    "build:renderer": "node scripts/sync-renderer.mjs",
+    "build": "npm run build:ts && npm run build:renderer",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "dev": "electron .",
+    "package": "electron-builder --win nsis portable --x64 --config electron-builder.yml"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@cinetogether/media-engine": "*",
+    "@cinetogether/shared": "*",
+    "@types/node": "^22.13.4",
+    "electron": "45.8.2",
+    "electron-builder": "^26.18.0",
+    "typescript": "^5.7.3"
+  }
+}

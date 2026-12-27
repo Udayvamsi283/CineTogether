@@ -101,6 +101,14 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
   const participantId = useRoomStore((s) => s.participantId);
 
   const localObjectUrl = usePlaybackStore((s) => s.localObjectUrl);
+  const nativeFileHandleId = usePlaybackStore((s) => s.nativeFileHandleId);
+  const activeEngine = usePlaybackStore((s) => s.activeEngine);
+  const activeDecoder = usePlaybackStore((s) => s.activeDecoder);
+  const nativeAudioTracks = usePlaybackStore((s) => s.nativeAudioTracks);
+  const nativeSubtitleTracks = usePlaybackStore((s) => s.nativeSubtitleTracks);
+  const audioDelaySec = usePlaybackStore((s) => s.audioDelaySec);
+  const subtitleDelaySec = usePlaybackStore((s) => s.subtitleDelaySec);
+  const subtitleVisible = usePlaybackStore((s) => s.subtitleVisible);
   const localMetadata = usePlaybackStore((s) => s.localMetadata);
   const isLocallyPlaying = usePlaybackStore((s) => s.isLocallyPlaying);
   const isLocallyBuffering = usePlaybackStore((s) => s.isLocallyBuffering);
@@ -386,15 +394,19 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
     }
 
     try {
+      const currentPos =
+        activeEngine === 'native_mpv'
+          ? roomController.nativeMpvEngine.getCurrentTime()
+          : (video?.currentTime ?? authoritativePos ?? 0);
       if (authoritativePlaying) {
         await roomController.sendPlaybackCommand({
           action: 'pause',
-          position: video?.currentTime ?? authoritativePos,
+          position: currentPos,
         });
       } else {
         await roomController.sendPlaybackCommand({
           action: 'play',
-          position: video?.currentTime ?? authoritativePos ?? 0,
+          position: currentPos,
         });
       }
     } catch (err) {
@@ -405,16 +417,15 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
   const handleSeek = async (targetSec: number) => {
     setActionError(null);
     const video = videoRef.current;
-    if (!video) return;
 
-    if (nativePlaybackTest) {
+    if (nativePlaybackTest && video) {
       video.currentTime = targetSec;
       return;
     }
 
     if (!canControlPlayback) return;
 
-    if (viewingMode === 'local_stream') {
+    if (viewingMode === 'local_stream' && video) {
       video.currentTime = targetSec;
       return;
     }
@@ -432,9 +443,13 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
   const handleRateChange = async (rate: number) => {
     setActionError(null);
     const video = videoRef.current;
-    if (!video) return;
 
-    if (nativePlaybackTest || viewingMode === 'local_stream') {
+    if (nativePlaybackTest && video) {
+      video.playbackRate = rate;
+      return;
+    }
+
+    if (viewingMode === 'local_stream' && video) {
       video.playbackRate = rate;
       return;
     }
@@ -494,7 +509,9 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
   };
 
   const hasVideoSource =
-    (viewingMode === 'synchronized_local' && Boolean(localObjectUrl)) ||
+    (viewingMode === 'synchronized_local' &&
+      (Boolean(localObjectUrl) ||
+        (activeEngine === 'native_mpv' && Boolean(nativeFileHandleId)))) ||
     ((viewingMode === 'local_stream' || viewingMode === 'screen_share') &&
       Boolean(activeStream));
 
@@ -574,6 +591,27 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
           />
         )}
       </video>
+
+      {/* Native mpv Active Theatre Status Banner when mpv renders via native window + overlay */}
+      {viewingMode === 'synchronized_local' &&
+        activeEngine === 'native_mpv' &&
+        nativeFileHandleId && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6">
+            <div className="max-w-md rounded-2xl border border-violet-500/30 bg-[#11111a]/90 p-5 text-center backdrop-blur-xl">
+              <Film className="mx-auto h-8 w-8 text-violet-400" aria-hidden="true" />
+              <p className="mt-2 text-sm font-semibold text-zinc-100">
+                Native mpv Playback Active
+              </p>
+              <p className="mt-1 text-xs text-zinc-400">
+                {localMetadata?.fileName} · {activeDecoder || 'Hardware / Native Decoder'}
+              </p>
+              <p className="mt-2 text-[11px] text-zinc-400">
+                Movie video renders natively in the CineTogether Native Player window with floating
+                webcam overlay.
+              </p>
+            </div>
+          </div>
+        )}
 
       {/* Setup / Empty Stage Overlay */}
       {!hasVideoSource && (
@@ -799,6 +837,89 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5">
+              {viewingMode === 'synchronized_local' &&
+                activeEngine === 'native_mpv' &&
+                nativeAudioTracks.length > 0 && (
+                  <select
+                    aria-label="Native audio language track"
+                    value={nativeAudioTracks.find((t) => t.selected)?.index ?? nativeAudioTracks[0]!.index}
+                    onChange={(e) =>
+                      void roomController.nativeMpvEngine.selectAudioTrack(Number(e.target.value))
+                    }
+                    className="rounded-lg border border-white/10 bg-black/60 px-2 py-1 text-[11px] text-zinc-200"
+                  >
+                    {nativeAudioTracks.map((tr) => (
+                      <option key={tr.index} value={tr.index}>
+                        Audio: {(tr.language ?? 'und').toUpperCase()} ({tr.codec}
+                        {tr.channels ? ` ${tr.channels}ch` : ''})
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+              {viewingMode === 'synchronized_local' &&
+                activeEngine === 'native_mpv' && (
+                  <div className="flex items-center gap-1">
+                    <select
+                      aria-label="Native subtitle track"
+                      value={
+                        subtitleVisible
+                          ? (nativeSubtitleTracks.find((s) => s.selected)?.index ?? 'off')
+                          : 'off'
+                      }
+                      onChange={(e) => {
+                        if (e.target.value === 'off') {
+                          void roomController.nativeMpvEngine.selectSubtitleTrack(null);
+                        } else {
+                          void roomController.nativeMpvEngine.selectSubtitleTrack(
+                            Number(e.target.value),
+                          );
+                        }
+                      }}
+                      className="rounded-lg border border-white/10 bg-black/60 px-2 py-1 text-[11px] text-zinc-200"
+                    >
+                      <option value="off">Sub: Off</option>
+                      {nativeSubtitleTracks.map((s) => (
+                        <option key={s.index} value={s.index}>
+                          Sub: {(s.language ?? 'und').toUpperCase()} ({s.codec})
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => void roomController.addNativeSubtitleFile()}
+                      title="Load external .srt/.vtt/.ass subtitle"
+                      className="rounded-lg border border-white/10 bg-black/60 px-2 py-1 text-[11px] text-zinc-200 hover:bg-white/10"
+                    >
+                      +Sub
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = Number((subtitleDelaySec - 0.5).toFixed(1));
+                        usePlaybackStore.getState().setNativeDelays({ subtitleDelaySec: next });
+                        void roomController.nativeMpvEngine.setSubtitleDelay(next);
+                      }}
+                      title={`Subtitle delay (${subtitleDelaySec}s)`}
+                      className="rounded-lg bg-white/8 px-1.5 py-1 text-[10px] text-zinc-300 hover:bg-white/15"
+                    >
+                      Sub-0.5s
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = Number((audioDelaySec + 0.1).toFixed(1));
+                        usePlaybackStore.getState().setNativeDelays({ audioDelaySec: next });
+                        void roomController.nativeMpvEngine.setAudioDelay(next);
+                      }}
+                      title={`Audio delay (${audioDelaySec}s)`}
+                      className="hidden rounded-lg bg-white/8 px-1.5 py-1 text-[10px] text-zinc-300 hover:bg-white/15 xl:inline-block"
+                    >
+                      Aud+0.1s
+                    </button>
+                  </div>
+                )}
+
               {viewingMode === 'synchronized_local' && domAudioTracks.length > 1 && (
                 <select
                   aria-label="Audio language track"
@@ -832,8 +953,8 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
                 </select>
               )}
 
-              {/* Subtitles */}
-              {viewingMode === 'synchronized_local' && (
+              {/* Subtitles (Web / Browser engine) */}
+              {viewingMode === 'synchronized_local' && activeEngine !== 'native_mpv' && (
                 <button
                   type="button"
                   onClick={() => {

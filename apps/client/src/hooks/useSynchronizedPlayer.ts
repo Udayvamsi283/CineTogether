@@ -14,7 +14,6 @@ import { useUiStore } from '@/stores/useUiStore';
 export function useSynchronizedPlayer(
   videoRef: React.RefObject<HTMLVideoElement | null>,
 ) {
-  // Narrowly scoped primitive selectors — never subscribe to whole snapshot or timeupdate here!
   const viewingMode = useRoomStore((s) => s.snapshot?.viewingMode ?? 'idle');
   const roomMediaGeneration = useRoomStore((s) => s.snapshot?.mediaGeneration ?? 0);
   const activeStreamSharerId = useRoomStore((s) => s.snapshot?.activeStream?.sharerParticipantId ?? null);
@@ -27,6 +26,8 @@ export function useSynchronizedPlayer(
   const authoritativeState = usePlaybackStore((s) => s.authoritativeState);
   const scheduledAction = usePlaybackStore((s) => s.scheduledAction);
   const localObjectUrl = usePlaybackStore((s) => s.localObjectUrl);
+  const nativeFileHandleId = usePlaybackStore((s) => s.nativeFileHandleId);
+  const activeEngineKind = usePlaybackStore((s) => s.activeEngine);
   const nativePlaybackTest = usePlaybackStore((s) => s.nativePlaybackTest);
 
   const movieVolume = useUiStore((s) => s.movieVolume);
@@ -46,20 +47,35 @@ export function useSynchronizedPlayer(
   const appliedScheduledActionIdRef = useRef<string | null>(null);
   const isWaitingForScheduledStartRef = useRef(false);
 
+  const isNativeMpv =
+    viewingMode === 'synchronized_local' && activeEngineKind === 'native_mpv';
+  const hasLocalSource = isNativeMpv ? Boolean(nativeFileHandleId) : Boolean(localObjectUrl);
+
   const isStreamReceiver =
     (viewingMode === 'local_stream' || viewingMode === 'screen_share') &&
     activeStreamSharerId !== null &&
     activeStreamSharerId !== localParticipantId;
 
-  // Apply personal movie volume + mute + optional audio ducking
+  // Bind BrowserPlaybackEngine ref cleanly
   useEffect(() => {
-    const video = videoRef.current;
-    if (!video) return;
+    roomController.browserEngine.attachVideoElement(videoRef.current);
+  }, [videoRef]);
 
+  // Apply personal movie volume + mute + optional audio ducking to active engine
+  useEffect(() => {
     const duckMultiplier = audioDucking && remoteSpeaking ? 0.28 : 1;
     useMediaStore.getState().setIsDuckingActive(audioDucking && remoteSpeaking);
 
     const effectiveVolume = Math.max(0, Math.min(1, movieVolume * duckMultiplier));
+
+    if (isNativeMpv) {
+      void roomController.nativeMpvEngine.setVolume(effectiveVolume);
+      void roomController.nativeMpvEngine.setMuted(movieMuted);
+      return;
+    }
+
+    const video = videoRef.current;
+    if (!video) return;
 
     if (viewingMode === 'local_stream' && !isStreamReceiver) {
       if (roomController.hasBoundStreamAudioFor(video)) {
@@ -72,22 +88,30 @@ export function useSynchronizedPlayer(
     }
 
     if (!isStreamReceiver && viewingMode === 'screen_share') {
-      // Sharer's own preview stays muted to avoid audio echo
       return;
     }
 
     video.volume = effectiveVolume;
     video.muted = movieMuted;
-  }, [videoRef, movieVolume, movieMuted, audioDucking, remoteSpeaking, viewingMode, isStreamReceiver]);
+  }, [
+    videoRef,
+    movieVolume,
+    movieMuted,
+    audioDucking,
+    remoteSpeaking,
+    viewingMode,
+    isStreamReceiver,
+    isNativeMpv,
+  ]);
 
   // Execute each scheduled playback action AT MOST ONCE by actionId
   useEffect(() => {
     if (!scheduledAction || viewingMode !== 'synchronized_local' || nativePlaybackTest) {
       return;
     }
-
+    if (!hasLocalSource) return;
     const video = videoRef.current;
-    if (!video || !localObjectUrl) return;
+    if (!isNativeMpv && !video) return;
     if (scheduledAction.mediaGeneration !== roomMediaGeneration) return;
     if (appliedScheduledActionIdRef.current === scheduledAction.actionId) return;
 
@@ -111,21 +135,23 @@ export function useSynchronizedPlayer(
 
     playbackDiagnostics.record({
       event: 'scheduled_action',
-      video,
+      video: isNativeMpv ? null : video,
       estimatedServerMs: roomController.clockSync.estimateServerNow(nowPerf),
       revision: scheduledAction.revision,
       mediaGeneration: scheduledAction.mediaGeneration,
       expectedPosition: scheduledAction.targetPosition,
-      reason: `Scheduled ${scheduledAction.action} in ${Math.round(delayMs)}ms`,
+      reason: `Scheduled ${scheduledAction.action} (${activeEngineKind}) in ${Math.round(delayMs)}ms`,
     });
 
-    // Pre-seek only when meaningfully away from targetPosition
-    if (Math.abs(video.currentTime - scheduledAction.targetPosition) > 0.2) {
+    const engine = roomController.getActivePlaybackEngine();
+    if (Math.abs(engine.getCurrentTime() - scheduledAction.targetPosition) > 0.2) {
       lastHardSeekPerfRef.current = nowPerf;
-      video.currentTime = scheduledAction.targetPosition;
+      void engine.seek(scheduledAction.targetPosition);
     }
-    if (Math.abs(video.playbackRate - scheduledAction.playbackRate) > 0.004) {
-      video.playbackRate = scheduledAction.playbackRate;
+    if (
+      Math.abs(engine.getPlaybackState().playbackRate - scheduledAction.playbackRate) > 0.004
+    ) {
+      void engine.setPlaybackRate(scheduledAction.playbackRate);
     }
 
     const actionToExecute = scheduledAction;
@@ -133,14 +159,14 @@ export function useSynchronizedPlayer(
     const executeStart = () => {
       scheduledTimerRef.current = null;
       isWaitingForScheduledStartRef.current = false;
-      const v = videoRef.current;
-      if (!v) return;
       if (usePlaybackStore.getState().nativePlaybackTest) return;
 
       const execPerf = performance.now();
       const serverNow = roomController.clockSync.estimateServerNow(execPerf);
       lastSeekOrStartPerfRef.current = execPerf;
 
+      const active = roomController.getActivePlaybackEngine();
+      const dur = active.getDuration();
       const expected = computeExpectedPlaybackPosition(
         {
           mediaId: usePlaybackStore.getState().authoritativeState?.mediaId ?? 'movie',
@@ -152,22 +178,24 @@ export function useSynchronizedPlayer(
           revision: actionToExecute.revision,
         },
         serverNow,
-        Number.isFinite(v.duration) ? v.duration : undefined,
+        dur > 0 ? dur : undefined,
       );
 
-      if (Math.abs(v.currentTime - expected) > 0.25) {
+      if (Math.abs(active.getCurrentTime() - expected) > 0.25) {
         lastHardSeekPerfRef.current = execPerf;
-        v.currentTime = expected;
+        void active.seek(expected);
       }
-      if (Math.abs(v.playbackRate - actionToExecute.playbackRate) > 0.004) {
-        v.playbackRate = actionToExecute.playbackRate;
+      if (
+        Math.abs(active.getPlaybackState().playbackRate - actionToExecute.playbackRate) >
+        0.004
+      ) {
+        void active.setPlaybackRate(actionToExecute.playbackRate);
       }
 
-      // Consume and clear scheduledAction so periodic snapshots never re-trigger it
       usePlaybackStore.getState().setScheduledAction(null);
       roomController.pauseFileHashingForPlayback();
 
-      void v
+      void active
         .play()
         .then(() => {
           usePlaybackStore.getState().setAutoplayBlocked(false);
@@ -188,12 +216,13 @@ export function useSynchronizedPlayer(
     scheduledAction,
     viewingMode,
     roomMediaGeneration,
-    localObjectUrl,
+    hasLocalSource,
+    isNativeMpv,
+    activeEngineKind,
     nativePlaybackTest,
     videoRef,
   ]);
 
-  // Cleanup scheduled timer on unmount or mode/source change
   useEffect(() => {
     return () => {
       if (scheduledTimerRef.current !== null) {
@@ -202,20 +231,20 @@ export function useSynchronizedPlayer(
       }
       isWaitingForScheduledStartRef.current = false;
     };
-  }, [viewingMode, localObjectUrl]);
+  }, [viewingMode, localObjectUrl, nativeFileHandleId]);
 
   // Apply authoritative state transitions ONLY ONCE per new accepted revision
   useEffect(() => {
-    const video = videoRef.current;
     if (
-      !video ||
       !authoritativeState ||
       viewingMode !== 'synchronized_local' ||
-      !localObjectUrl ||
+      !hasLocalSource ||
       nativePlaybackTest
     ) {
       return;
     }
+    const video = videoRef.current;
+    if (!isNativeMpv && !video) return;
     if (authoritativeState.mediaGeneration !== roomMediaGeneration) return;
 
     const isNewRevision =
@@ -223,16 +252,17 @@ export function useSynchronizedPlayer(
       authoritativeState.mediaGeneration !== lastAppliedMediaGenRef.current;
 
     if (!isNewRevision) {
-      // Periodic canonical snapshot with same revision: let the 2000ms drift evaluator handle gentle checks
       return;
     }
 
     lastAppliedRevisionRef.current = authoritativeState.revision;
     lastAppliedMediaGenRef.current = authoritativeState.mediaGeneration;
 
+    const engine = roomController.getActivePlaybackEngine();
+    const st = engine.getPlaybackState();
     const nowPerf = performance.now();
     const serverNow = roomController.clockSync.estimateServerNow(nowPerf);
-    const duration = Number.isFinite(video.duration) ? video.duration : undefined;
+    const duration = st.durationSec > 0 ? st.durationSec : undefined;
 
     if (!authoritativeState.isPlaying) {
       isWaitingForScheduledStartRef.current = false;
@@ -240,19 +270,19 @@ export function useSynchronizedPlayer(
         clearTimeout(scheduledTimerRef.current);
         scheduledTimerRef.current = null;
       }
-      if (!video.paused) {
-        video.pause();
+      if (!st.paused) {
+        void engine.pause();
       }
       roomController.resumeFileHashingIfPaused();
 
       const targetPos = computeExpectedPlaybackPosition(authoritativeState, serverNow, duration);
-      if (Math.abs(video.currentTime - targetPos) > 0.2) {
+      if (Math.abs(st.currentTimeSec - targetPos) > 0.2) {
         lastHardSeekPerfRef.current = nowPerf;
         lastSeekOrStartPerfRef.current = nowPerf;
-        video.currentTime = targetPos;
+        void engine.seek(targetPos);
       }
-      if (Math.abs(video.playbackRate - authoritativeState.playbackRate) > 0.004) {
-        video.playbackRate = authoritativeState.playbackRate;
+      if (Math.abs(st.playbackRate - authoritativeState.playbackRate) > 0.004) {
+        void engine.setPlaybackRate(authoritativeState.playbackRate);
       }
       softCorrectingRef.current = false;
       hardDriftStreakRef.current = 0;
@@ -263,21 +293,20 @@ export function useSynchronizedPlayer(
       return;
     }
 
-    // Playing state whose effective start timestamp has already passed (e.g. join/resume mid-movie or rate change)
     if (serverNow >= authoritativeState.updatedAt && !isWaitingForScheduledStartRef.current) {
       const expected = computeExpectedPlaybackPosition(authoritativeState, serverNow, duration);
-      if (Math.abs(video.currentTime - expected) > 0.45) {
+      if (Math.abs(st.currentTimeSec - expected) > 0.45) {
         lastHardSeekPerfRef.current = nowPerf;
         lastSeekOrStartPerfRef.current = nowPerf;
-        video.currentTime = expected;
+        void engine.seek(expected);
       }
-      if (Math.abs(video.playbackRate - authoritativeState.playbackRate) > 0.004) {
-        video.playbackRate = authoritativeState.playbackRate;
+      if (Math.abs(st.playbackRate - authoritativeState.playbackRate) > 0.004) {
+        void engine.setPlaybackRate(authoritativeState.playbackRate);
       }
-      if (video.paused && !usePlaybackStore.getState().autoplayBlocked) {
+      if (st.paused && !usePlaybackStore.getState().autoplayBlocked) {
         lastSeekOrStartPerfRef.current = nowPerf;
         roomController.pauseFileHashingForPlayback();
-        void video
+        void engine
           .play()
           .then(() => {
             usePlaybackStore.getState().setAutoplayBlocked(false);
@@ -293,23 +322,27 @@ export function useSynchronizedPlayer(
     authoritativeState,
     viewingMode,
     roomMediaGeneration,
-    localObjectUrl,
+    hasLocalSource,
+    isNativeMpv,
     nativePlaybackTest,
     videoRef,
   ]);
 
   // Periodic gentle drift evaluation loop (every 2000ms) + visibilitychange resync
   useEffect(() => {
-    if (viewingMode !== 'synchronized_local' || !localObjectUrl || nativePlaybackTest) {
+    if (viewingMode !== 'synchronized_local' || !hasLocalSource || nativePlaybackTest) {
       return;
     }
 
     const runEvaluation = () => {
-      const video = videoRef.current;
       const state = usePlaybackStore.getState().authoritativeState;
       const snap = useRoomStore.getState().snapshot;
-      if (!video || !state || !snap || state.mediaGeneration !== snap.mediaGeneration) return;
+      if (!state || !snap || state.mediaGeneration !== snap.mediaGeneration) return;
       if (usePlaybackStore.getState().nativePlaybackTest) return;
+
+      const engine = roomController.getActivePlaybackEngine();
+      const st = engine.getPlaybackState();
+      if (!st.loaded) return;
 
       if (useRoomStore.getState().connectionStatus !== 'connected') {
         usePlaybackStore.getState().setSyncMetrics({
@@ -322,7 +355,6 @@ export function useSynchronizedPlayer(
       const nowPerf = performance.now();
       const serverNow = roomController.clockSync.estimateServerNow(nowPerf);
 
-      // Do not evaluate drift before a scheduled start timestamp arrives
       if (state.isPlaying && (serverNow < state.updatedAt || isWaitingForScheduledStartRef.current)) {
         usePlaybackStore.getState().setSyncMetrics({
           syncStatus: 'waiting',
@@ -331,19 +363,18 @@ export function useSynchronizedPlayer(
         return;
       }
 
-      const duration = Number.isFinite(video.duration) ? video.duration : undefined;
+      const duration = st.durationSec > 0 ? st.durationSec : undefined;
       const expectedSec = computeExpectedPlaybackPosition(state, serverNow, duration);
 
-      // Ensure video is playing if authoritative state is playing (and not blocked or waiting on scheduled start)
       if (
         state.isPlaying &&
-        video.paused &&
-        !video.ended &&
+        st.paused &&
+        !st.ended &&
         !usePlaybackStore.getState().autoplayBlocked &&
         nowPerf - lastSeekOrStartPerfRef.current >= 800
       ) {
         roomController.pauseFileHashingForPlayback();
-        void video
+        void engine
           .play()
           .then(() => usePlaybackStore.getState().setAutoplayBlocked(false))
           .catch((err: unknown) => {
@@ -354,12 +385,12 @@ export function useSynchronizedPlayer(
       }
 
       const decision = evaluateDriftCorrection({
-        currentTimeSec: video.currentTime,
+        currentTimeSec: st.currentTimeSec,
         expectedTimeSec: expectedSec,
         authoritativeRate: state.playbackRate,
         isPlaying: state.isPlaying,
-        isVideoSeeking: video.seeking,
-        readyState: video.readyState,
+        isVideoSeeking: st.seeking,
+        readyState: st.readyState,
         currentlySoftCorrecting: softCorrectingRef.current,
         consecutiveHardDriftSamples: hardDriftStreakRef.current,
         nowPerfMs: nowPerf,
@@ -370,12 +401,14 @@ export function useSynchronizedPlayer(
       softCorrectingRef.current = decision.nextSoftCorrecting;
       hardDriftStreakRef.current = decision.nextHardDriftStreak;
 
+      const videoForDiag = isNativeMpv ? null : videoRef.current;
+
       if (decision.action === 'hard_seek' && decision.seekToSec !== undefined) {
         lastHardSeekPerfRef.current = nowPerf;
         lastSeekOrStartPerfRef.current = nowPerf;
         playbackDiagnostics.record({
           event: 'hard_seek',
-          video,
+          video: videoForDiag,
           estimatedServerMs: serverNow,
           revision: state.revision,
           mediaGeneration: state.mediaGeneration,
@@ -383,15 +416,15 @@ export function useSynchronizedPlayer(
           driftMs: decision.driftMs,
           reason: decision.reason,
         });
-        video.currentTime = decision.seekToSec;
-        if (Math.abs(video.playbackRate - state.playbackRate) > 0.004) {
-          video.playbackRate = state.playbackRate;
+        void engine.seek(decision.seekToSec);
+        if (Math.abs(st.playbackRate - state.playbackRate) > 0.004) {
+          void engine.setPlaybackRate(state.playbackRate);
         }
       } else if (decision.action === 'soft_rate') {
-        if (Math.abs(video.playbackRate - decision.targetRate) > 0.004) {
+        if (Math.abs(st.playbackRate - decision.targetRate) > 0.004) {
           playbackDiagnostics.record({
             event: 'soft_correction',
-            video,
+            video: videoForDiag,
             estimatedServerMs: serverNow,
             revision: state.revision,
             mediaGeneration: state.mediaGeneration,
@@ -399,14 +432,13 @@ export function useSynchronizedPlayer(
             driftMs: decision.driftMs,
             reason: `${decision.reason}: rate -> ${decision.targetRate}`,
           });
-          video.playbackRate = decision.targetRate;
+          void engine.setPlaybackRate(decision.targetRate);
         }
-      } else if (Math.abs(video.playbackRate - state.playbackRate) > 0.004) {
-        video.playbackRate = state.playbackRate;
+      } else if (Math.abs(st.playbackRate - state.playbackRate) > 0.004) {
+        void engine.setPlaybackRate(state.playbackRate);
       }
 
-      const syncStatus =
-        decision.action === 'none' ? 'synchronized' : 'correcting';
+      const syncStatus = decision.action === 'none' ? 'synchronized' : 'correcting';
 
       usePlaybackStore.getState().setSyncMetrics({
         syncStatus,
@@ -430,12 +462,95 @@ export function useSynchronizedPlayer(
       clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [viewingMode, localObjectUrl, nativePlaybackTest, videoRef, connectionStatus]);
+  }, [viewingMode, hasLocalSource, isNativeMpv, nativePlaybackTest, videoRef, connectionStatus]);
 
-  // Video element lifecycle telemetry + guarded buffering detection
+  // Native mpv engine event -> telemetry & buffering wiring
+  useEffect(() => {
+    if (!isNativeMpv) return;
+
+    const unsub = roomController.nativeMpvEngine.onEvent((ev) => {
+      const st = roomController.nativeMpvEngine.getPlaybackState();
+      switch (ev.type) {
+        case 'time_update':
+          usePlaybackStore.getState().setLocalTelemetry({
+            currentTime: ev.currentTimeSec,
+            duration: ev.durationSec,
+            isPlaying: !st.paused && !st.ended,
+          });
+          break;
+        case 'play':
+        case 'playing':
+          usePlaybackStore.getState().setLocalTelemetry({
+            isPlaying: true,
+            isBuffering: false,
+          });
+          if (isBufferingReportedRef.current) {
+            isBufferingReportedRef.current = false;
+            roomController.reportBuffering(false);
+          }
+          break;
+        case 'pause':
+          usePlaybackStore.getState().setLocalTelemetry({ isPlaying: false });
+          roomController.resumeFileHashingIfPaused();
+          break;
+        case 'buffering':
+          usePlaybackStore.getState().setLocalTelemetry({ isBuffering: ev.isBuffering });
+          if (pauseTogetherOnBuffering) {
+            if (ev.isBuffering && !isBufferingReportedRef.current) {
+              bufferingTimerRef.current = window.setTimeout(() => {
+                const cur = roomController.nativeMpvEngine.getPlaybackState();
+                if (cur.buffering && !cur.paused && !isBufferingReportedRef.current) {
+                  isBufferingReportedRef.current = true;
+                  roomController.reportBuffering(true);
+                }
+              }, SYNC_DEFAULTS.BUFFERING_DEBOUNCE_MS);
+            } else if (!ev.isBuffering) {
+              if (bufferingTimerRef.current !== null) {
+                clearTimeout(bufferingTimerRef.current);
+                bufferingTimerRef.current = null;
+              }
+              if (isBufferingReportedRef.current) {
+                isBufferingReportedRef.current = false;
+                roomController.reportBuffering(false);
+              }
+            }
+          }
+          break;
+        case 'tracks_changed':
+          usePlaybackStore
+            .getState()
+            .setNativeTracks(ev.audioTracks, ev.subtitleTracks);
+          break;
+        case 'ended':
+          usePlaybackStore.getState().setLocalTelemetry({ isPlaying: false });
+          roomController.resumeFileHashingIfPaused();
+          break;
+        case 'error':
+        case 'crashed':
+          usePlaybackStore
+            .getState()
+            .setPlaybackError(ev.message, ev.type === 'error' ? ev.code : 'MEDIA_VIDEO_DECODE_FAILED');
+          break;
+        default:
+          break;
+      }
+
+      usePlaybackStore.getState().setNativeStats({
+        droppedFrames: st.stats.droppedFrames,
+        estimatedFps: st.stats.estimatedFps,
+        activeDecoder: st.stats.activeDecoder,
+      });
+    });
+
+    return () => {
+      unsub();
+    };
+  }, [isNativeMpv, pauseTogetherOnBuffering]);
+
+  // Browser <video> lifecycle telemetry + guarded buffering detection
   useEffect(() => {
     const video = videoRef.current;
-    if (!video) return;
+    if (!video || isNativeMpv) return;
 
     playbackDiagnostics.record({
       event: 'video_mount',
@@ -547,7 +662,6 @@ export function useSynchronizedPlayer(
       const inStabilization =
         nowPerf - lastSeekOrStartPerfRef.current < SYNC_DEFAULTS.POST_SEEK_STABILIZATION_MS;
 
-      // Never treat seeking, paused, ended, initial load, or post-seek stabilization as genuine buffering
       if (
         !isExpectedPlaying ||
         video.paused ||
@@ -681,5 +795,5 @@ export function useSynchronizedPlayer(
       video.removeEventListener('ended', onEnded);
       video.removeEventListener('error', onError);
     };
-  }, [videoRef, viewingMode, pauseTogetherOnBuffering]);
+  }, [videoRef, viewingMode, isNativeMpv, pauseTogetherOnBuffering]);
 }

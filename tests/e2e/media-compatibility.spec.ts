@@ -17,10 +17,14 @@ async function createPlayableWebm(browser: Browser, outPath: string): Promise<vo
     canvas.width = 480;
     canvas.height = 270;
     const c = canvas.getContext('2d')!;
+    c.fillStyle = '#0f172a';
+    c.fillRect(0, 0, 480, 270);
     const videoStream = canvas.captureStream(15);
 
     const audioCtx = new AudioContext();
+    await audioCtx.resume().catch(() => undefined);
     const osc = audioCtx.createOscillator();
+    osc.frequency.value = 440;
     const gain = audioCtx.createGain();
     gain.gain.value = 0.04;
     const dest = audioCtx.createMediaStreamDestination();
@@ -33,27 +37,28 @@ async function createPlayableWebm(browser: Browser, outPath: string): Promise<vo
       ...dest.stream.getAudioTracks(),
     ]);
 
-    const recorder = new MediaRecorder(combined, {
-      mimeType: MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
-        ? 'video/webm;codecs=vp8,opus'
-        : 'video/webm',
-    });
-    const chunks: BlobPart[] = [];
+    const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
+      ? 'video/webm;codecs=vp8,opus'
+      : 'video/webm';
+    const recorder = new MediaRecorder(combined, { mimeType });
+    const chunks: Blob[] = [];
     recorder.ondataavailable = (e) => {
       if (e.data.size > 0) chunks.push(e.data);
     };
 
     let frame = 0;
-    const timer = window.setInterval(() => {
+    const draw = () => {
       c.fillStyle = '#0f172a';
       c.fillRect(0, 0, 480, 270);
       c.fillStyle = '#8b5cf6';
       c.fillRect((frame * 15) % 420, 120, 50, 30);
       frame += 1;
-    }, 66);
+    };
+    draw();
+    const timer = window.setInterval(draw, 66);
 
-    recorder.start(150);
-    await new Promise((r) => window.setTimeout(r, 3200));
+    recorder.start(100);
+    await new Promise((r) => window.setTimeout(r, 3500));
     window.clearInterval(timer);
 
     const blob: Blob = await new Promise((resolve) => {

@@ -10,6 +10,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@cinetogether/media-engine": "*",
     "@cinetogether/shared": "*",
     "@noble/hashes": "^2.4.0",
     "clsx": "^2.1.1",

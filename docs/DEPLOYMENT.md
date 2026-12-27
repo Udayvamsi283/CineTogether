@@ -141,3 +141,40 @@ When testing via **Cloudflare Quick Tunnel** (`cloudflared tunnel --url http://l
    - `Direct (...)` indicates peer-to-peer connectivity (`host`, `srflx`, or `prflx`).
    - `TURN (relay→...)` indicates traffic is flowing through your configured TURN server.
    - If `turnConfigured` is false or TURN credential retrieval fails, CineTogether falls back to STUN-only ICE and surfaces an explicit warning in Settings and Diagnostics.
+
+---
+
+## 8. Connecting CineTogether Desktop V2.0 to Render & Tailscale
+
+### Render Build Command, Start Command & Environment Variables
+CineTogether's web build compiles only `@cinetogether/shared`, `@cinetogether/media-engine`, `@cinetogether/server`, and `@cinetogether/client` — Render **never** needs Electron, `mpv`, or `FFmpeg` binaries.
+
+- **Build Command**: `ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm install && npm run build`
+  *(Or set `ELECTRON_SKIP_BINARY_DOWNLOAD=1` in Render Environment Variables with the standard `npm install && npm run build` command.)*
+- **Start Command**: `npm start` *(runs `node apps/server/dist/index.js`)*
+
+### Backend Render CORS Configuration
+Keep your existing Render service. Ensure `ALLOW_DESKTOP_ORIGIN=true` (enabled by default in `.env.example`) so Express + Socket.IO trusts requests from the packaged Electron origin (`app://cinetogether`) without opening wildcard CORS:
+
+```env
+NODE_ENV=production
+TRUST_PROXY=true
+ALLOW_DESKTOP_ORIGIN=true
+ELECTRON_SKIP_BINARY_DOWNLOAD=1
+APP_ORIGIN=https://<your-render-service>.onrender.com
+PUBLIC_URL=https://<your-render-service>.onrender.com
+```
+
+### Desktop Connection Setup
+1. Install or run **CineTogether Desktop** (`apps/desktop`).
+2. Open **Settings -> Server & Desktop Engine** and set **Backend Server URL** to `https://<your-render-service>.onrender.com`.
+3. If both friends use **Tailscale**, WebRTC (`comm` and `media` peer connections) automatically uses direct Tailscale host/subnet candidates whenever Tailscale is up, keeping Render solely for room coordination, invite links, and Socket.IO sync.
+
+### Distributing via GitHub Releases
+1. Package on a clean Windows build machine (ideally with an OV/EV Authenticode code-signing certificate for Windows 11 Smart App Control):
+   ```powershell
+   npm run desktop:fetch-binaries
+   npm run desktop:package
+   ```
+2. Upload the generated NSIS installer and portable `.exe` from `apps/desktop/release/` to a GitHub Release.
+3. Optionally set `VITE_DESKTOP_DOWNLOAD_URL=https://github.com/<owner>/<repo>/releases/latest` when building the Render web client so the web HomePage banner links directly to the download.

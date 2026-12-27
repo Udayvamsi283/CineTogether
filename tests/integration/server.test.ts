@@ -62,6 +62,29 @@ describe('CineTogether Server Integration Tests', () => {
     expect(caps.body.maxRoomCapacity).toBe(2);
   });
 
+  it('allows packaged Electron origin app://cinetogether under strict CORS while blocking unknown origins', async () => {
+    const strictCfg = loadConfig({
+      NODE_ENV: 'production',
+      PORT: '0',
+      APP_ORIGIN: 'http://localhost:5173',
+      ALLOW_DESKTOP_ORIGIN: 'true',
+    });
+    const strictServer = createAppServer(strictCfg);
+
+    const desktopCors = await request(strictServer.app)
+      .get('/api/health')
+      .set('Origin', 'app://cinetogether')
+      .expect(200);
+    expect(desktopCors.headers['access-control-allow-origin']).toBe('app://cinetogether');
+
+    const evilCors = await request(strictServer.app)
+      .get('/api/health')
+      .set('Origin', 'https://evil.example.com');
+    expect(evilCors.headers['access-control-allow-origin']).toBeUndefined();
+
+    await strictServer.close();
+  });
+
   it('supports full room lifecycle, auth, sync playback, chat, signaling, mode switch, and resume', async () => {
     const hostClient = await connectClient(baseUrl);
     const guestClient = await connectClient(baseUrl);

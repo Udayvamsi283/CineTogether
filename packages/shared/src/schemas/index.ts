@@ -166,6 +166,8 @@ export const fileMetadataSchema = z.object({
     audioDecodable: z.union([z.boolean(), z.literal('unknown')]).optional(),
     probeStatus: mediaProbeStatusSchema.optional(),
     errorCode: mediaErrorCodeSchema.optional(),
+    activeEngine: z.enum(['browser', 'native_mpv']).optional(),
+    activeDecoder: z.string().max(120).optional(),
   }),
 });
 
